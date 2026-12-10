@@ -53,6 +53,9 @@ export const normalizeRadioItems = (raw: unknown): RadioItem[] =>
         note: typeof item.note === 'string' ? item.note : '',
       };
       if (item.category === 'vehicle') normalized.radioCount = clampRadioCount(item.radioCount ?? 1);
+      if (item.category === 'portable' && typeof item.linkedVehicleId === 'string' && item.linkedVehicleId) {
+        normalized.linkedVehicleId = item.linkedVehicleId;
+      }
       return normalized;
     });
 
@@ -108,14 +111,37 @@ const makeLogEntry = (item: RadioItem, to: RadioStatus, at: number, seq: number)
   to,
 });
 
+// 改狀態；車輛會帶動隨車的手提台一起改
 export const setRadioStatus = (items: RadioItem[], id: string, status: RadioStatus, now: number = Date.now()) => {
   const target = items.find(item => item.id === id);
   if (!target || target.status === status) return { items, entries: [] as RadioLogEntry[] };
+  const followers = target.category === 'vehicle'
+    ? items.filter(item => item.category === 'portable' && item.linkedVehicleId === id && item.status !== status)
+    : [];
+  const changedIds = new Set([id, ...followers.map(item => item.id)]);
   return {
-    items: items.map(item => item.id === id ? { ...item, status } : item),
-    entries: [makeLogEntry(target, status, now, 0)],
+    items: items.map(item => changedIds.has(item.id) ? { ...item, status } : item),
+    entries: [target, ...followers].map((item, i) => makeLogEntry(item, status, now, i)),
   };
 };
+
+// 刪除；刪掉車輛時，隨它的手提台改成不隨車
+export const removeRadioItem = (items: RadioItem[], id: string): RadioItem[] =>
+  items
+    .filter(item => item.id !== id)
+    .map(item => {
+      if (item.linkedVehicleId !== id) return item;
+      const { linkedVehicleId, ...rest } = item;
+      return rest;
+    });
+
+export const setLinkedVehicle = (items: RadioItem[], id: string, vehicleId: string | null): RadioItem[] =>
+  items.map(item => {
+    if (item.id !== id) return item;
+    if (vehicleId) return { ...item, linkedVehicleId: vehicleId };
+    const { linkedVehicleId, ...rest } = item;
+    return rest;
+  });
 
 // 全部恢復在隊並清空備註；紀錄只記狀態有變的
 export const resetAllInStation = (items: RadioItem[], now: number = Date.now()) => {
@@ -125,13 +151,39 @@ export const resetAllInStation = (items: RadioItem[], now: number = Date.now()) 
   return { items: items.map(item => ({ ...item, status: 'in' as RadioStatus, note: '' })), entries };
 };
 
-// 不在隊的無線電，依清單順序寫成工作紀錄的列點內容，例如「91 車出勤（14:20 救護）」
-export const radioAwayLines = (items: RadioItem[]): string[] =>
-  RADIO_CATEGORIES.flatMap(c => items.filter(item => item.category === c.id && item.status !== 'in'))
-    .map(item => {
-      const note = item.note.trim();
-      return `${item.code.trim() || radioCategoryLabel(item.category)}${radioStatusLabel(item.status)}${note ? `（${note}）` : ''}`;
-    });
+// 純數字的車輛代號補上「車」，例如 92 → 92 車
+export const radioDisplayName = (item: RadioItem) => {
+  const code = item.code.trim();
+  if (!code) return radioCategoryLabel(item.category);
+  return item.category === 'vehicle' && /^\d+$/.test(code) ? `${code} 車` : code;
+};
+
+const withNote = (text: string, note: string) => note.trim() ? `${text}（${note.trim()}）` : text;
+
+// 不在隊的無線電寫成工作紀錄的列點內容。
+// 隨車且跟車同狀態的手提台併入車輛那一點：「92 車出勤（救護），手提台 91A、91B 隨車」
+export const radioAwayLines = (items: RadioItem[]): string[] => {
+  const vehicles = items.filter(item => item.category === 'vehicle');
+  const merged = new Set<string>();
+  const lines: string[] = [];
+
+  vehicles.filter(v => v.status !== 'in').forEach(vehicle => {
+    const followers = items.filter(item =>
+      item.category === 'portable' && item.linkedVehicleId === vehicle.id && item.status === vehicle.status);
+    followers.forEach(item => merged.add(item.id));
+    const followText = followers.length
+      ? `，手提台 ${followers.map(item => withNote(radioDisplayName(item), item.note)).join('、')} 隨車`
+      : '';
+    lines.push(`${withNote(`${radioDisplayName(vehicle)}${radioStatusLabel(vehicle.status)}`, vehicle.note)}${followText}`);
+  });
+
+  items
+    .filter(item => item.category !== 'vehicle' && item.status !== 'in' && !merged.has(item.id))
+    .sort((a, b) => (a.category === b.category ? 0 : a.category === 'portable' ? -1 : 1))
+    .forEach(item => lines.push(withNote(`${radioDisplayName(item)}${radioStatusLabel(item.status)}`, item.note)));
+
+  return lines;
+};
 
 // 拖曳排序；拖到別的類別時改成該類別
 export const moveRadioItem = (items: RadioItem[], activeId: string, overId: string): RadioItem[] => {
@@ -143,6 +195,14 @@ export const moveRadioItem = (items: RadioItem[], activeId: string, overId: stri
   const [moved] = next.splice(from, 1);
   next.splice(to, 0, { ...moved, category: items[to].category });
   return next;
+};
+
+// 拖到某一欄的空白處：移到該類別最後
+export const moveRadioItemToCategory = (items: RadioItem[], id: string, category: RadioCategory): RadioItem[] => {
+  const target = items.find(item => item.id === id);
+  if (!target) return items;
+  const rest = items.filter(item => item.id !== id);
+  return insertRadioItem(rest, { ...target, category });
 };
 
 // 新增到某台之後；沒指定就放在該類別最後

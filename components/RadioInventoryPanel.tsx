@@ -7,6 +7,7 @@ import {
   PointerSensor,
   useSensor,
   useSensors,
+  useDroppable,
   type DragEndEvent,
 } from '@dnd-kit/core';
 import {
@@ -26,6 +27,11 @@ import {
   radioCountOf,
   insertRadioItem,
   moveRadioItem,
+  moveRadioItemToCategory,
+  radioAwayLines,
+  radioDisplayName,
+  removeRadioItem,
+  setLinkedVehicle,
   RADIO_CATEGORIES,
   RADIO_STATUSES,
   radioCategoryLabel,
@@ -75,6 +81,8 @@ const RadioInventoryPanel: React.FC<{
   );
   const counts = useMemo(() => countRadios(items), [items]);
   const vehicleCounts = useMemo(() => countVehicles(items), [items]);
+  const vehicles = useMemo(() => ordered.filter(item => item.category === 'vehicle'), [ordered]);
+  const awayLines = useMemo(() => radioAwayLines(ordered), [ordered]);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
@@ -93,7 +101,7 @@ const RadioInventoryPanel: React.FC<{
   };
 
   const removeItem = (id: string) => {
-    onChange(ordered.filter(item => item.id !== id));
+    onChange(removeRadioItem(ordered, id));
     if (edit?.id === id) setEdit(null);
     if (newId === id) setNewId(null);
   };
@@ -155,17 +163,30 @@ const RadioInventoryPanel: React.FC<{
   const handleDragEnd = (event: DragEndEvent) => {
     const { active, over } = event;
     if (!over || active.id === over.id) return;
-    onChange(moveRadioItem(ordered, String(active.id), String(over.id)));
+    const overId = String(over.id);
+    if (overId.startsWith(COLUMN_PREFIX)) {
+      onChange(moveRadioItemToCategory(ordered, String(active.id), overId.slice(COLUMN_PREFIX.length) as RadioCategory));
+      return;
+    }
+    onChange(moveRadioItem(ordered, String(active.id), overId));
   };
 
   const openMenu = (e: React.MouseEvent, category: RadioCategory, itemId?: string) => {
     e.preventDefault();
+    e.stopPropagation();
     setMenu({ x: e.clientX, y: e.clientY, category, itemId });
   };
 
+  const summary: Array<{ label: string; inStation: number; total: number }> = [
+    { label: '車輛', ...vehicleCounts },
+    { label: '車裝台', ...counts.vehicle },
+    { label: '手提台', ...counts.portable },
+    { label: '固定台', ...counts.fixed },
+  ];
+
   return (
-    <section className="overflow-hidden rounded-xl border-2 border-gray-200 bg-white shadow-sm">
-      <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-800 px-5 py-3 text-white">
+    <section className="flex h-full min-h-0 flex-col overflow-hidden rounded-2xl bg-slate-50 shadow-2xl">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 bg-slate-800 px-5 py-3 text-white">
         <div className="flex items-center gap-2">
           <WalkieTalkieIcon size={20} className="text-sky-300" />
           <h2 className="text-lg font-bold">無線電清點</h2>
@@ -191,84 +212,37 @@ const RadioInventoryPanel: React.FC<{
         </div>
       </div>
 
-      <div className="overflow-x-auto">
-        <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
-          <SortableContext items={ordered.map(item => item.id)} strategy={verticalListSortingStrategy}>
-            <table className="w-full min-w-[780px] border-collapse text-sm">
-              <thead>
-                <tr className="border-b border-gray-200 bg-gray-50 text-left text-xs font-bold text-gray-500">
-                  <th className="w-8" />
-                  <th className="w-28 px-2 py-2">車輛代號</th>
-                  <th className="w-32 px-2 py-2">車牌</th>
-                  <th className="w-[92px] px-2 py-2">車裝台</th>
-                  <th className="w-[184px] px-2 py-2">狀態</th>
-                  <th className="px-2 py-2">備註</th>
-                  <th className="w-12" />
-                </tr>
-              </thead>
-              {RADIO_CATEGORIES.map(category => {
-                const rows = ordered.filter(item => item.category === category.id);
-                const count = counts[category.id];
-                return (
-                  <tbody key={category.id}>
-                    <tr className="bg-indigo-50" onContextMenu={(e) => openMenu(e, category.id)}>
-                      <td colSpan={7} className="px-3 py-2">
-                        <div className="flex items-center justify-between">
-                          <span className="font-bold text-indigo-900">
-                            {category.label}
-                            <span className="ml-3 text-xs font-bold text-indigo-500">
-                              {category.id === 'vehicle' ? (
-                                <>
-                                  在隊 <span className="text-base text-indigo-900">{vehicleCounts.inStation}</span> / {vehicleCounts.total}
-                                  <span className="ml-3">車裝台 <span className="text-base text-indigo-900">{count.inStation}</span> / {count.total}</span>
-                                </>
-                              ) : (
-                                <>在隊 <span className="text-base text-indigo-900">{count.inStation}</span> / {count.total}</>
-                              )}
-                            </span>
-                          </span>
-                          <button
-                            onClick={() => addItem(category.id)}
-                            className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-bold text-indigo-600 hover:bg-indigo-100"
-                          >
-                            <Plus size={14} /> 新增
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                    {rows.map(item => (
-                      <RadioRow
-                        key={item.id}
-                        item={item}
-                        edit={edit?.id === item.id ? edit.field : null}
-                        draft={draft}
-                        onDraftChange={setDraft}
-                        onStartEdit={(field) => startEdit(item, field)}
-                        onCommit={commitEdit}
-                        onCancel={cancelEdit}
-                        onStatus={(status) => changeStatus(item.id, status)}
-                        onRadioCount={(delta) => changeRadioCount(item.id, delta)}
-                        onContextMenu={(e) => openMenu(e, item.category, item.id)}
-                      />
-                    ))}
-                  </tbody>
-                );
-              })}
-            </table>
-          </SortableContext>
-        </DndContext>
+      <div className="grid shrink-0 grid-cols-2 gap-3 border-b border-gray-200 bg-white px-5 py-3 md:grid-cols-4 xl:grid-cols-[repeat(4,minmax(0,1fr))_minmax(0,1.8fr)]">
+        {summary.map(s => (
+          <div key={s.label} className="rounded-xl bg-slate-100 px-4 py-2">
+            <div className="text-xs font-bold text-slate-500">{s.label}</div>
+            <div className="text-2xl font-extrabold text-slate-900">
+              {s.inStation}<span className="ml-1 text-base font-bold text-slate-400">/ {s.total}</span>
+            </div>
+          </div>
+        ))}
+        <div className={`col-span-2 rounded-xl px-4 py-2 md:col-span-4 xl:col-span-1 ${awayLines.length ? 'bg-orange-50' : 'bg-green-50'}`}>
+          <div className="text-xs font-bold text-slate-500">不在隊</div>
+          {awayLines.length === 0 ? (
+            <div className="text-sm font-bold text-green-700">全部在隊</div>
+          ) : (
+            <ul className="max-h-20 overflow-y-auto text-sm font-bold leading-6 text-orange-800">
+              {awayLines.map(line => <li key={line}>{line}</li>)}
+            </ul>
+          )}
+        </div>
       </div>
 
       {showLog && (
-        <div className="border-t border-gray-200 bg-gray-50 px-5 py-3">
+        <div className="shrink-0 border-b border-gray-200 bg-white px-5 py-3">
           {log.length === 0 ? (
-            <div className="py-3 text-center text-sm text-gray-400">近 30 天沒有狀態異動</div>
+            <div className="py-2 text-center text-sm text-gray-400">近 30 天沒有狀態異動</div>
           ) : (
-            <ul className="max-h-64 space-y-1 overflow-y-auto text-sm">
+            <ul className="max-h-40 space-y-1 overflow-y-auto text-sm">
               {log.map(entry => (
                 <li key={entry.id} className="flex gap-3 text-gray-600">
                   <span className="w-24 shrink-0 font-mono text-xs leading-5 text-gray-400">{formatTime(entry.at)}</span>
-                  <span className="w-28 shrink-0 truncate font-bold text-gray-800">
+                  <span className="w-32 shrink-0 truncate font-bold text-gray-800">
                     {entry.code || '未命名'}
                     <span className="ml-1 text-xs font-normal text-gray-400">{radioCategoryLabel(entry.category)}</span>
                   </span>
@@ -283,6 +257,61 @@ const RadioInventoryPanel: React.FC<{
           )}
         </div>
       )}
+
+      <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+        <div className="grid min-h-0 flex-1 grid-cols-1 content-start gap-3 overflow-y-auto p-4 lg:grid-cols-[1.25fr_1fr_0.8fr] lg:overflow-hidden">
+          {RADIO_CATEGORIES.map(category => {
+            const cards = ordered.filter(item => item.category === category.id);
+            const count = counts[category.id];
+            return (
+              <RadioColumn key={category.id} category={category.id}>
+                <div
+                  className="flex shrink-0 items-center justify-between bg-indigo-50 px-3 py-2"
+                  onContextMenu={(e) => openMenu(e, category.id)}
+                >
+                  <span className="font-bold text-indigo-900">
+                    {category.label}
+                    <span className="ml-2 text-xs font-bold text-indigo-500">
+                      {category.id === 'vehicle' ? (
+                        <>在隊 {vehicleCounts.inStation}/{vehicleCounts.total}<span className="ml-2">車裝台 {count.inStation}/{count.total}</span></>
+                      ) : (
+                        <>在隊 {count.inStation}/{count.total}</>
+                      )}
+                    </span>
+                  </span>
+                  <button
+                    onClick={() => addItem(category.id)}
+                    className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-bold text-indigo-600 hover:bg-indigo-100"
+                  >
+                    <Plus size={14} /> 新增
+                  </button>
+                </div>
+                <div className="min-h-[60px] lg:flex-1 lg:overflow-y-auto" onContextMenu={(e) => openMenu(e, category.id)}>
+                  <SortableContext items={cards.map(item => item.id)} strategy={verticalListSortingStrategy}>
+                    {cards.map(item => (
+                      <RadioCard
+                        key={item.id}
+                        item={item}
+                        vehicles={vehicles}
+                        edit={edit?.id === item.id ? edit.field : null}
+                        draft={draft}
+                        onDraftChange={setDraft}
+                        onStartEdit={(field) => startEdit(item, field)}
+                        onCommit={commitEdit}
+                        onCancel={cancelEdit}
+                        onStatus={(status) => changeStatus(item.id, status)}
+                        onRadioCount={(delta) => changeRadioCount(item.id, delta)}
+                        onLink={(vehicleId) => onChange(setLinkedVehicle(ordered, item.id, vehicleId))}
+                        onContextMenu={(e) => openMenu(e, item.category, item.id)}
+                      />
+                    ))}
+                  </SortableContext>
+                </div>
+              </RadioColumn>
+            );
+          })}
+        </div>
+      </DndContext>
 
       {menu && (
         <RadioContextMenu
@@ -308,8 +337,24 @@ const RadioInventoryPanel: React.FC<{
   );
 };
 
-const RadioRow: React.FC<{
+const COLUMN_PREFIX = 'column:';
+
+// 每一欄也是放置區，拖到空白處就移到該類別最後
+const RadioColumn: React.FC<{ category: RadioCategory; children: React.ReactNode }> = ({ category, children }) => {
+  const { setNodeRef, isOver } = useDroppable({ id: `${COLUMN_PREFIX}${category}` });
+  return (
+    <div
+      ref={setNodeRef}
+      className={`flex flex-col rounded-xl border bg-white lg:min-h-0 lg:overflow-hidden ${isOver ? 'border-blue-400 ring-2 ring-blue-100' : 'border-gray-200'}`}
+    >
+      {children}
+    </div>
+  );
+};
+
+const RadioCard: React.FC<{
   item: RadioItem;
+  vehicles: RadioItem[];
   edit: EditState['field'] | null;
   draft: Draft;
   onDraftChange: (draft: Draft) => void;
@@ -318,8 +363,9 @@ const RadioRow: React.FC<{
   onCancel: () => void;
   onStatus: (status: RadioStatus) => void;
   onRadioCount: (delta: number) => void;
+  onLink: (vehicleId: string | null) => void;
   onContextMenu: (e: React.MouseEvent) => void;
-}> = ({ item, edit, draft, onDraftChange, onStartEdit, onCommit, onCancel, onStatus, onRadioCount, onContextMenu }) => {
+}> = ({ item, vehicles, edit, draft, onDraftChange, onStartEdit, onCommit, onCancel, onStatus, onRadioCount, onLink, onContextMenu }) => {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: item.id });
   const style: React.CSSProperties = {
     transform: CSS.Translate.toString(transform),
@@ -343,7 +389,7 @@ const RadioRow: React.FC<{
             if (e.key === 'Escape') { e.preventDefault(); onCancel(); }
           }}
           onFocus={(e) => e.currentTarget.select()}
-          className="w-full rounded-md border border-blue-400 px-2 py-1 text-sm outline-none ring-2 ring-blue-100"
+          className={`w-full min-w-0 rounded-md border border-blue-400 px-2 py-0.5 text-sm outline-none ring-2 ring-blue-100 ${extraClass}`}
         />
       );
     }
@@ -351,83 +397,94 @@ const RadioRow: React.FC<{
     return (
       <div
         onDoubleClick={() => onStartEdit(field)}
-        className={`min-h-[30px] cursor-text select-none truncate rounded-md px-2 py-1 hover:bg-gray-100 ${extraClass}`}
+        className={`cursor-text select-none truncate rounded-md px-1.5 hover:bg-gray-100 ${field === 'note' ? 'min-h-[18px]' : 'min-h-[26px] py-0.5'} ${extraClass}`}
         title={value || undefined}
       >
-        {value || (field === 'code' ? <span className="font-normal text-gray-300">未命名</span> : '')}
+        {value || (field === 'code'
+          ? <span className="font-normal text-gray-300">未命名</span>
+          : field === 'note'
+            ? <span className="invisible text-gray-300 group-hover:visible">備註</span>
+            : '')}
       </div>
     );
   };
 
+  const n = radioCountOf(item);
+  const linkedVehicle = vehicles.find(v => v.id === item.linkedVehicleId);
+
   return (
-    <tr
+    <div
       ref={setNodeRef}
       style={style}
-      className={`group border-b border-gray-100 ${isDragging ? 'bg-blue-50 shadow-lg' : edit ? 'bg-blue-50/40' : 'bg-white hover:bg-gray-50/60'}`}
+      className={`group border-b border-gray-100 px-2 py-1 ${isDragging ? 'bg-blue-50 shadow-lg' : edit ? 'bg-blue-50/40' : 'bg-white hover:bg-gray-50/70'}`}
       onContextMenu={onContextMenu}
       onBlur={(e) => {
         if (edit && !e.currentTarget.contains(e.relatedTarget as Node | null)) onCommit();
       }}
     >
-      <td className="px-1 text-center">
+      <div className="flex items-center gap-1.5">
         <button
           {...attributes}
           {...listeners}
-          className="cursor-grab touch-none rounded p-1 text-gray-300 hover:bg-gray-100 hover:text-gray-500 active:cursor-grabbing"
+          className="shrink-0 cursor-grab touch-none rounded p-0.5 text-gray-300 hover:bg-gray-100 hover:text-gray-500 active:cursor-grabbing"
           aria-label="拖曳排序"
         >
-          <GripVertical size={16} />
+          <GripVertical size={15} />
         </button>
-      </td>
-      <td className="px-1 py-1.5">{renderCell('code', '例如 11 車', 'font-bold text-gray-900')}</td>
-      <td className="px-1 py-1.5">{renderCell('plate', '', 'font-mono text-xs leading-[22px] text-gray-500')}</td>
-      <td className="px-2 py-1.5">
-        {item.category === 'vehicle' && (() => {
-          const n = radioCountOf(item);
-          return (
-            <div className={`inline-flex items-center overflow-hidden rounded-lg border border-gray-300 bg-white ${item.status === 'in' ? '' : 'opacity-40'}`}>
-              <button onClick={() => onRadioCount(-1)} disabled={n <= 0} className="h-7 w-6 font-bold text-gray-500 hover:bg-gray-100 disabled:text-gray-200" aria-label="減少車裝台">−</button>
-              <span className={`min-w-[24px] text-center text-sm font-bold ${n ? 'text-gray-900' : 'text-gray-300'}`}>{n}</span>
-              <button onClick={() => onRadioCount(1)} className="h-7 w-6 font-bold text-gray-500 hover:bg-gray-100" aria-label="增加車裝台">＋</button>
+        <div className="w-24 shrink-0">{renderCell('code', '代號', 'font-bold text-gray-900')}</div>
+        {item.category === 'vehicle' && (
+          <>
+            <div className="w-24 shrink-0">{renderCell('plate', '車牌', 'font-mono text-xs leading-[22px] text-gray-500')}</div>
+            <div className={`inline-flex shrink-0 items-center overflow-hidden rounded-lg border border-gray-300 bg-white ${item.status === 'in' ? '' : 'opacity-40'}`} title="車裝台數量">
+              <button onClick={() => onRadioCount(-1)} disabled={n <= 0} className="h-6 w-5 font-bold text-gray-500 hover:bg-gray-100 disabled:text-gray-200" aria-label="減少車裝台">−</button>
+              <span className={`min-w-[20px] text-center text-sm font-bold ${n ? 'text-gray-900' : 'text-gray-300'}`}>{n}</span>
+              <button onClick={() => onRadioCount(1)} className="h-6 w-5 font-bold text-gray-500 hover:bg-gray-100" aria-label="增加車裝台">＋</button>
             </div>
-          );
-        })()}
-      </td>
-      <td className="px-2 py-1.5">
-        <div className="inline-flex overflow-hidden rounded-lg border border-gray-300">
+          </>
+        )}
+        {item.category === 'portable' && (
+          <select
+            value={linkedVehicle?.id || ''}
+            onChange={(e) => onLink(e.target.value || null)}
+            className={`w-24 shrink-0 rounded-md border px-1 py-0.5 text-xs font-bold outline-none focus:border-blue-400 ${linkedVehicle ? 'border-sky-300 bg-sky-50 text-sky-800' : 'border-gray-200 bg-white text-gray-400'}`}
+            title="隨哪台車出勤、回隊"
+          >
+            <option value="">不隨車</option>
+            {vehicles.map(v => <option key={v.id} value={v.id}>隨 {radioDisplayName(v)}</option>)}
+          </select>
+        )}
+        <div className="ml-auto inline-flex shrink-0 overflow-hidden rounded-lg border border-gray-300">
           {RADIO_STATUSES.map(status => (
             <button
               key={status.id}
               onClick={() => onStatus(status.id)}
-              className={`border-r border-gray-200 px-3 py-1 text-xs font-bold transition-colors last:border-r-0 ${item.status === status.id ? STATUS_ACTIVE[status.id] : 'bg-white text-gray-500 hover:bg-gray-100'}`}
+              className={`border-r border-gray-200 px-2.5 py-0.5 text-xs font-bold transition-colors last:border-r-0 ${item.status === status.id ? STATUS_ACTIVE[status.id] : 'bg-white text-gray-500 hover:bg-gray-100'}`}
             >
               {status.label}
             </button>
           ))}
         </div>
-      </td>
-      <td className="px-1 py-1.5">{renderCell('note', '', 'text-gray-600')}</td>
-      <td className="px-1 text-center">
         {edit ? (
-          <div className="flex justify-center gap-0.5">
+          <div className="flex shrink-0 gap-0.5">
             <button onMouseDown={(e) => e.preventDefault()} onClick={onCommit} className="rounded p-1 text-green-600 hover:bg-green-50" title="完成">
-              <Check size={16} />
+              <Check size={15} />
             </button>
             <button onMouseDown={(e) => e.preventDefault()} onClick={onCancel} className="rounded p-1 text-gray-400 hover:bg-gray-100" title="取消">
-              <X size={16} />
+              <X size={15} />
             </button>
           </div>
         ) : (
           <button
             onClick={() => onStartEdit('row')}
-            className="rounded p-1.5 text-gray-300 hover:bg-blue-50 hover:text-blue-600 group-hover:text-gray-500"
+            className="shrink-0 rounded p-1 text-gray-300 hover:bg-blue-50 hover:text-blue-600 group-hover:text-gray-500"
             title="編輯"
           >
-            <Edit2 size={14} />
+            <Edit2 size={13} />
           </button>
         )}
-      </td>
-    </tr>
+      </div>
+      <div className="pl-6">{renderCell('note', '備註', 'text-xs leading-[18px] text-gray-600')}</div>
+    </div>
   );
 };
 

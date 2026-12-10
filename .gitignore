@@ -38,3 +38,6 @@ lerna-debug.log*
 
 # Claude Code
 CLAUDE.md
+
+# 資料庫備份（含真實資料，不入版控）
+backups/

@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "tsx --test tests/workRecordInitialization.test.ts tests/radioInventory.test.ts",
+    "test": "tsx --test tests/workRecordInitialization.test.ts tests/radioInventory.test.ts tests/radioBackupRoundtrip.test.ts",
     "test:live-templates": "tsx --test tests/liveWorkRecordDefaults.test.ts"
   },
   "dependencies": {

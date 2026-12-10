@@ -79,15 +79,62 @@ test('資料庫存成物件或缺欄位時也能讀', () => {
   assert.deepEqual(items, [{ id: 'a', category: 'vehicle', code: '11 車', plate: '', status: 'in', note: '', radioCount: 1 }]);
 });
 
-test('不在隊的依清單順序寫成列點，有備註才加括號', async () => {
+test('不在隊的依清單順序寫成列點，有備註才加括號，純數字車號補「車」', async () => {
   const { radioAwayLines } = await import('../radioInventory.ts');
   const items: RadioItem[] = [
     { id: 'p', category: 'portable', code: '手 03', plate: '', status: 'lent', note: '' },
-    { id: 'a', category: 'vehicle', code: '11 車', plate: 'AAA-1111', status: 'in', note: '' },
-    { id: 'b', category: 'vehicle', code: '91 車', plate: 'BZG-8605', status: 'out', note: '14:20 救護' },
+    { id: 'a', category: 'vehicle', code: '11', plate: 'AAA-1111', status: 'in', note: '' },
+    { id: 'b', category: 'vehicle', code: '92', plate: 'BZG-8605', status: 'out', note: '14:20 救護' },
     { id: 'c', category: 'vehicle', code: '13 車', plate: 'XXX-0000', status: 'lent', note: '送修' },
+    { id: 'f', category: 'fixed', code: '救護台', plate: '', status: 'lent', note: '' },
   ];
-  assert.deepEqual(radioAwayLines(items), ['91 車出勤（14:20 救護）', '13 車外借（送修）', '手 03外借']);
+  assert.deepEqual(radioAwayLines(items), ['92 車出勤（14:20 救護）', '13 車外借（送修）', '手 03外借', '救護台外借']);
+});
+
+test('車輛改狀態會帶動隨車的手提台，並各記一筆紀錄', async () => {
+  const items: RadioItem[] = [
+    item('v', 'vehicle'),
+    { ...item('a', 'portable'), linkedVehicleId: 'v' },
+    { ...item('b', 'portable'), linkedVehicleId: 'v' },
+    item('c', 'portable'),
+  ];
+  const out = setRadioStatus(items, 'v', 'out', 9);
+  assert.deepEqual(out.items.map(i => i.status), ['out', 'out', 'out', 'in']);
+  assert.deepEqual(out.entries.map(e => e.itemId), ['v', 'a', 'b']);
+  // 手提台單獨改回在隊，不影響車
+  const back = setRadioStatus(out.items, 'b', 'in', 10);
+  assert.deepEqual(back.items.map(i => i.status), ['out', 'out', 'in', 'in']);
+  // 車回隊，已在隊的手提台不重複記錄
+  const home = setRadioStatus(back.items, 'v', 'in', 11);
+  assert.deepEqual(home.items.map(i => i.status), ['in', 'in', 'in', 'in']);
+  assert.deepEqual(home.entries.map(e => e.itemId), ['v', 'a']);
+});
+
+test('隨車且同狀態的手提台併入車輛那一點，狀態不同的另列', async () => {
+  const { radioAwayLines } = await import('../radioInventory.ts');
+  const items: RadioItem[] = [
+    { ...item('v', 'vehicle', 'out'), code: '92', note: '救護' },
+    { ...item('a', 'portable', 'out'), code: '91A', linkedVehicleId: 'v' },
+    { ...item('b', 'portable', 'out'), code: '91B', linkedVehicleId: 'v', note: '換電池' },
+    { ...item('c', 'portable', 'lent'), code: '91C', linkedVehicleId: 'v' },
+  ];
+  assert.deepEqual(radioAwayLines(items), ['92 車出勤（救護），手提台 91A、91B（換電池） 隨車', '91C外借']);
+});
+
+test('刪除車輛時，隨它的手提台改成不隨車', async () => {
+  const { removeRadioItem, setLinkedVehicle } = await import('../radioInventory.ts');
+  const items: RadioItem[] = [item('v', 'vehicle'), { ...item('a', 'portable'), linkedVehicleId: 'v' }];
+  const after = removeRadioItem(items, 'v');
+  assert.deepEqual(after, [item('a', 'portable')]);
+  assert.equal(setLinkedVehicle(after, 'a', 'x')[0].linkedVehicleId, 'x');
+  assert.equal('linkedVehicleId' in setLinkedVehicle(items, 'a', null)[1], false);
+});
+
+test('拖到某一欄的空白處，移到該類別最後並改類別', async () => {
+  const { moveRadioItemToCategory } = await import('../radioInventory.ts');
+  const items = [item('a', 'vehicle'), item('b', 'portable'), item('c', 'fixed')];
+  const moved = moveRadioItemToCategory(items, 'a', 'fixed');
+  assert.deepEqual(moved.map(i => `${i.id}:${i.category}`), ['b:portable', 'c:fixed', 'a:fixed']);
 });
 
 test('工作紀錄在第四點後接續列出不在隊，再接週一重開機與補充事項', async () => {

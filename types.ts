@@ -87,6 +87,7 @@ export interface RadioItem {
   status: RadioStatus;
   note: string;
   radioCount?: number; // 車輛才有：這台車裝了幾台車裝台，預設 1
+  linkedVehicleId?: string; // 手提台才有：隨哪台車出勤、回隊
 }
 
 export interface RadioLogEntry {

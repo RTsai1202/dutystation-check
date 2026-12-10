@@ -946,10 +946,10 @@ const App: React.FC = () => {
         />
         {showRadioInventory && (
           <div
-            className="fixed inset-0 z-[10010] flex items-start justify-center overflow-y-auto bg-black/40 p-4 pt-[8vh]"
+            className="fixed inset-0 z-[10010] flex justify-center bg-black/40 p-3 md:p-6"
             onMouseDown={(e) => { if (e.target === e.currentTarget) setShowRadioInventory(false); }}
           >
-            <div className="w-full max-w-4xl">
+            <div className="h-full w-full max-w-[1800px]">
               <RadioInventoryPanel items={radioItems} log={radioLog} onChange={handleRadioChange} onClose={() => setShowRadioInventory(false)} />
             </div>
           </div>
