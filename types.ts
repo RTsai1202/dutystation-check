@@ -75,3 +75,26 @@ export interface AppState {
   statusConfigs: StatusConfig[];
   lastUpdated: number;
 }
+
+export type RadioCategory = 'vehicle' | 'portable' | 'fixed';
+export type RadioStatus = 'in' | 'out' | 'lent';
+
+export interface RadioItem {
+  id: string;
+  category: RadioCategory;
+  code: string;   // 車輛代號，例如 11 車
+  plate: string;  // 車牌，手提台與固定台可留空
+  status: RadioStatus;
+  note: string;
+  radioCount?: number; // 車輛才有：這台車裝了幾台車裝台，預設 1
+}
+
+export interface RadioLogEntry {
+  id: string;
+  at: number; // Unix milliseconds
+  itemId: string;
+  category: RadioCategory;
+  code: string;
+  from: RadioStatus;
+  to: RadioStatus;
+}

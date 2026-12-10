@@ -11,7 +11,10 @@ import {
     WorkRecord,
     WorkRecordGroup,
     DutyLogConfig,
+    RadioItem,
+    RadioLogEntry,
 } from './types';
+import { normalizeRadioItems, normalizeRadioLog } from './radioInventory';
 
 // 資料庫路徑定義
 const DB_PATH = 'dutystation';
@@ -27,6 +30,8 @@ export interface FirebaseData {
     workRecordsInitialized: boolean;
     trashedItems: TrashedItem[];
     dutyLogConfig?: Partial<DutyLogConfig>;
+    radioItems: RadioItem[];
+    radioLog: RadioLogEntry[];
 }
 
 interface UseFirebaseSyncResult {
@@ -39,6 +44,7 @@ interface UseFirebaseSyncResult {
     saveWorkRecordGroups: (groups: WorkRecordGroup[]) => void;
     saveTrash: (items: TrashedItem[]) => void;
     saveDutyLogConfig: (config: DutyLogConfig) => void;
+    saveRadioInventory: (items: RadioItem[], log: RadioLogEntry[]) => void;
 }
 
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
@@ -63,6 +69,8 @@ function parseFirebaseSnapshot(val: any): FirebaseData {
             workRecordGroups,
         ),
         dutyLogConfig: val?.dutyLogConfig || val?.config?.dutyLog,
+        radioItems: normalizeRadioItems(val?.radioInventory?.items),
+        radioLog: normalizeRadioLog(val?.radioInventory?.log, now),
         trashedItems: Array.isArray(rawTrash)
             ? rawTrash.filter(item => item && (now - item.trashedAt) < THIRTY_DAYS_MS)
             : [],
@@ -182,6 +190,11 @@ export function useFirebaseSync(): UseFirebaseSyncResult {
         set(ref(database, `${DB_PATH}/dutyLogConfig`), sanitize(config));
     }, []);
 
+    const saveRadioInventory = useCallback((items: RadioItem[], log: RadioLogEntry[]) => {
+        markWrite();
+        set(ref(database, `${DB_PATH}/radioInventory`), sanitize({ items, log }));
+    }, []);
+
     return {
         data,
         isLoading,
@@ -192,5 +205,6 @@ export function useFirebaseSync(): UseFirebaseSyncResult {
         saveWorkRecordGroups,
         saveTrash,
         saveDutyLogConfig,
+        saveRadioInventory,
     };
 }

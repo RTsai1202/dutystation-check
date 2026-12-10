@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Check, Edit2, Plus, Trash2, X } from 'lucide-react';
+import { WalkieTalkieIcon } from './WalkieTalkieIcon';
 import { DutyLogEquipmentCounts, DutyLogTemplates, HandoverItem, StatusConfig } from '../types';
 import { StatusDropdown } from './StatusDropdown';
 import { RichTextDisplay } from './RichTextDisplay';
@@ -12,6 +13,7 @@ export type DutyLogFormState = {
   rescueCount: number;
   otherCount: number;
   equipmentCounts: DutyLogEquipmentCounts;
+  radioLines?: string[]; // 不在隊的無線電，接在第四點之後
   supplements: string[];
   includeMondayReboot: boolean;
   showMondayRebootOption: boolean;
@@ -68,6 +70,10 @@ export const buildDutyLogText = (form: DutyLogFormState) => {
   ].map(line => line.trim()).filter(Boolean);
 
   let nextIndex = 5;
+  (form.radioLines || []).forEach(text => {
+    lines.push(`${toChineseNumeral(nextIndex)}、${text}`);
+    nextIndex += 1;
+  });
   if (form.showMondayRebootOption && form.includeMondayReboot) {
     lines.push(`${toChineseNumeral(nextIndex)}、${MONDAY_REBOOT_TEXT}`);
     nextIndex += 1;
@@ -96,6 +102,21 @@ const NumberField: React.FC<{ label: string; value: number; onChange: (value: nu
   </label>
 );
 
+const LockedField: React.FC<{ label: string; value: number; onClick?: () => void }> = ({ label, value, onClick }) => (
+  <div>
+    <span className="mb-1 block text-xs font-bold text-gray-500">{label}</span>
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex w-full items-center justify-between rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-left text-sm font-bold text-gray-800 hover:border-blue-400 hover:bg-blue-100"
+      title="打開無線電清點"
+    >
+      {value}
+      <span className="text-[11px] font-bold text-blue-600">依清點</span>
+    </button>
+  </div>
+);
+
 const DutyLogModal: React.FC<{
   form: DutyLogFormState | null;
   onChange: (next: DutyLogFormState) => void;
@@ -107,7 +128,9 @@ const DutyLogModal: React.FC<{
   statusConfigs: StatusConfig[];
   onUpdateStatuses: (statuses: StatusConfig[]) => void;
   defaultHandoverStatusId: string;
-}> = ({ form, onChange, onClose, onSubmit, handoverItems, onUpdateHandoverItems, onSelectHandoverStatus, statusConfigs, onUpdateStatuses, defaultHandoverStatusId }) => {
+  radioOverrides?: Partial<DutyLogEquipmentCounts>;
+  onOpenRadioInventory?: () => void;
+}> = ({ form, onChange, onClose, onSubmit, handoverItems, onUpdateHandoverItems, onSelectHandoverStatus, statusConfigs, onUpdateStatuses, defaultHandoverStatusId, radioOverrides = {}, onOpenRadioInventory }) => {
   const [showSupplementEditor, setShowSupplementEditor] = useState(false);
   const [editingHandoverId, setEditingHandoverId] = useState<string | null>(null);
   const preview = useMemo(() => form ? buildDutyLogText(form) : '', [form]);
@@ -172,12 +195,25 @@ const DutyLogModal: React.FC<{
             </div>
 
             <div className="space-y-3">
-              <h3 className="text-sm font-bold text-gray-800">值班台無線電及設備清點</h3>
+              <div className="flex items-center justify-between gap-3">
+                <h3 className="text-sm font-bold text-gray-800">值班台無線電及設備清點</h3>
+                {onOpenRadioInventory && (
+                  <button
+                    onClick={onOpenRadioInventory}
+                    className="flex items-center gap-1 rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-700 hover:bg-blue-100"
+                  >
+                    <WalkieTalkieIcon size={14} /> 無線電清點
+                  </button>
+                )}
+              </div>
               <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
                 {EQUIPMENT_FIELDS.map(field => (
-                  <NumberField key={field.key} label={field.label} value={form.equipmentCounts[field.key]} onChange={(value) => updateEquipment(field.key, value)} />
+                  radioOverrides[field.key] !== undefined
+                    ? <LockedField key={field.key} label={field.label} value={radioOverrides[field.key]!} onClick={onOpenRadioInventory} />
+                    : <NumberField key={field.key} label={field.label} value={form.equipmentCounts[field.key]} onChange={(value) => updateEquipment(field.key, value)} />
                 ))}
               </div>
+
             </div>
 
             {form.showMondayRebootOption && (
@@ -188,7 +224,7 @@ const DutyLogModal: React.FC<{
                   onChange={(e) => onChange({ ...form, includeMondayReboot: e.target.checked })}
                   className="h-4 w-4 rounded border-blue-300 text-blue-600 focus:ring-blue-500"
                 />
-                附加：{MONDAY_REBOOT_LINE}
+                附加：{toChineseNumeral(5 + (form.radioLines?.length || 0))}、{MONDAY_REBOOT_TEXT}
               </label>
             )}
 
@@ -343,7 +379,7 @@ const DutyLogModal: React.FC<{
       </div>
 
       {showSupplementEditor && (() => {
-        const startIndex = form.showMondayRebootOption && form.includeMondayReboot ? 6 : 5;
+        const startIndex = 5 + (form.radioLines?.length || 0) + (form.showMondayRebootOption && form.includeMondayReboot ? 1 : 0);
         const updateSupplement = (idx: number, value: string) => {
           const next = [...form.supplements];
           next[idx] = value;

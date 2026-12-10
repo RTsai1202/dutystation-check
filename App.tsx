@@ -8,7 +8,9 @@ import { StatusDropdown } from './components/StatusDropdown';
 import ScheduleEditor from './components/ScheduleEditor';
 import WorkRecordModal from './components/WorkRecordModal';
 import DutyLogModal, { buildDutyLogText, DutyLogFormState, normalizeEquipmentCounts, shouldOfferMondayReboot } from './components/DutyLogModal';
-import { DutyLogConfig, TaskItem, ShiftSection, HandoverItem, StatusConfig, WorkRecord, WorkRecordGroup, TrashedItem } from './types';
+import RadioInventoryPanel from './components/RadioInventoryPanel';
+import { DutyLogConfig, TaskItem, ShiftSection, HandoverItem, StatusConfig, WorkRecord, WorkRecordGroup, TrashedItem, RadioItem, RadioLogEntry } from './types';
+import { appendRadioLog, applyRadioCounts, radioAwayLines, radioEquipmentOverrides } from './radioInventory';
 import {
   DndContext,
   DragOverlay,
@@ -54,6 +56,7 @@ import {
   Search,
   CalendarOff,
 } from 'lucide-react';
+import { WalkieTalkieIcon } from './components/WalkieTalkieIcon';
 import { RichTextEditor } from './components/RichTextEditor';
 import { RichTextDisplay } from './components/RichTextDisplay';
 
@@ -194,7 +197,7 @@ const App: React.FC = () => {
   const configLoaded = useRef(false);
 
   // --- Firebase 即時同步 ---
-  const { data: firebaseData, isLoading, error: syncError, saveConfig, saveState, saveWorkRecords, saveWorkRecordGroups, saveTrash, saveDutyLogConfig } = useFirebaseSync();
+  const { data: firebaseData, isLoading, error: syncError, saveConfig, saveState, saveWorkRecords, saveWorkRecordGroups, saveTrash, saveDutyLogConfig, saveRadioInventory } = useFirebaseSync();
 
   // --- Configuration State ---
   const [basicTasks, setBasicTasks] = useState<TaskItem[]>(INITIAL_BASIC_TASKS);
@@ -205,6 +208,9 @@ const App: React.FC = () => {
   // --- Operational State ---
   const [checkedItems, setCheckedItems] = useState<Record<string, boolean>>({});
   const [handoverItems, setHandoverItems] = useState<HandoverItem[]>([]);
+  const [radioItems, setRadioItems] = useState<RadioItem[]>([]);
+  const [radioLog, setRadioLog] = useState<RadioLogEntry[]>([]);
+  const [showRadioInventory, setShowRadioInventory] = useState(false);
   const [currentDate, setCurrentDate] = useState('');
 
   // --- UI State ---
@@ -234,6 +240,8 @@ const App: React.FC = () => {
     setWorkRecords(initialWorkRecordState.workRecords);
     setWorkRecordGroups(initialWorkRecordState.workRecordGroups);
     setTrashedItems(firebaseData.trashedItems || []);
+    setRadioItems(firebaseData.radioItems || []);
+    setRadioLog(firebaseData.radioLog || []);
     configLoaded.current = true;
   }, [firebaseData]);
 
@@ -412,6 +420,23 @@ const App: React.FC = () => {
     }
   };
 
+  // 無線電清點只在使用者操作時寫入，避免收到別台裝置的更新又寫回去
+  const handleRadioChange = (items: RadioItem[], logEntries: RadioLogEntry[] = []) => {
+    const nextLog = logEntries.length ? appendRadioLog(radioLog, logEntries) : radioLog;
+    setRadioItems(items);
+    setRadioLog(nextLog);
+    saveRadioInventory(items, nextLog);
+  };
+
+  // 工作紀錄視窗開著時改了清點，預覽跟著更新
+  useEffect(() => {
+    setDutyLogForm(prev => prev ? {
+      ...prev,
+      equipmentCounts: applyRadioCounts(prev.equipmentCounts, radioItems),
+      radioLines: radioAwayLines(radioItems),
+    } : prev);
+  }, [radioItems]);
+
   const openDutyLogModal = (linksAfterSubmit: string[] = []) => {
     const showMondayRebootOption = shouldOfferMondayReboot(new Date());
     setOpenDutyLogLinksAfterSubmit(linksAfterSubmit);
@@ -421,7 +446,8 @@ const App: React.FC = () => {
       emsCount: 0,
       rescueCount: 0,
       otherCount: 0,
-      equipmentCounts: { ...dutyLogConfig.equipmentCounts },
+      equipmentCounts: applyRadioCounts(dutyLogConfig.equipmentCounts, radioItems),
+      radioLines: radioAwayLines(radioItems),
       supplements: [],
       includeMondayReboot: showMondayRebootOption,
       showMondayRebootOption,
@@ -448,9 +474,9 @@ const App: React.FC = () => {
 
     const nextConfig: DutyLogConfig = {
       templates: dutyLogForm.templates,
-      equipmentCounts: normalizeEquipmentCounts(dutyLogForm.equipmentCounts),
+      equipmentCounts: applyRadioCounts(normalizeEquipmentCounts(dutyLogForm.equipmentCounts), radioItems),
     };
-    const nextForm = { ...dutyLogForm, equipmentCounts: nextConfig.equipmentCounts };
+    const nextForm = { ...dutyLogForm, equipmentCounts: nextConfig.equipmentCounts, radioLines: radioAwayLines(radioItems) };
     const text = buildDutyLogText(nextForm);
 
     // 同步在使用者 gesture 內：先觸發剪貼簿寫入（不 await，免得 window.open 被當成非 gesture 而被擋）
@@ -678,6 +704,13 @@ const App: React.FC = () => {
 
           <div className="hidden md:flex justify-end gap-2">
             <button
+              onClick={() => setShowRadioInventory(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs text-gray-500 hover:text-sky-600 hover:bg-sky-50 rounded-lg border border-gray-200 hover:border-sky-200 transition-all"
+            >
+              <WalkieTalkieIcon size={13} />
+              無線電清點
+            </button>
+            <button
               onClick={() => setShowWorkRecordModal(true)}
               className="flex items-center gap-1.5 px-3 py-1.5 text-xs text-gray-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg border border-gray-200 hover:border-blue-200 transition-all"
               title="工作記錄模板"
@@ -878,6 +911,7 @@ const App: React.FC = () => {
           </DragOverlay>
         </DndContext>
 
+
         <HiddenTasksModal
           isOpen={showHiddenTasksModal}
           onClose={() => setShowHiddenTasksModal(false)}
@@ -907,7 +941,19 @@ const App: React.FC = () => {
           statusConfigs={statusConfigs}
           onUpdateStatuses={setStatusConfigs}
           defaultHandoverStatusId={statusConfigs[0]?.id || ''}
+          radioOverrides={radioEquipmentOverrides(radioItems)}
+          onOpenRadioInventory={() => setShowRadioInventory(true)}
         />
+        {showRadioInventory && (
+          <div
+            className="fixed inset-0 z-[10010] flex items-start justify-center overflow-y-auto bg-black/40 p-4 pt-[8vh]"
+            onMouseDown={(e) => { if (e.target === e.currentTarget) setShowRadioInventory(false); }}
+          >
+            <div className="w-full max-w-4xl">
+              <RadioInventoryPanel items={radioItems} log={radioLog} onChange={handleRadioChange} onClose={() => setShowRadioInventory(false)} />
+            </div>
+          </div>
+        )}
         {dutyLogCopyMessage && (
           <div className="fixed bottom-6 left-1/2 z-[10000] -translate-x-1/2 rounded-full bg-gray-900 px-5 py-2.5 text-sm font-bold text-white shadow-xl">
             {dutyLogCopyMessage}
