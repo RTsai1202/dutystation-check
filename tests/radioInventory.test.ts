@@ -10,6 +10,11 @@ import {
   resetAllInStation,
   RADIO_LOG_RETENTION_MS,
   setRadioStatus,
+  portableLanes,
+  materializeLanes,
+  shortestLane,
+  setRadioLane,
+  moveRadioItemNear,
 } from '../radioInventory.ts';
 import type { RadioItem } from '../types.ts';
 
@@ -182,4 +187,39 @@ test('車裝台數量限制在 0 到 9，舊資料沒有數量時算 1', async (
   assert.equal(clampRadioCount(12), 9);
   assert.equal(clampRadioCount('x'), 1);
   assert.equal(normalizeRadioItems([{ id: 'p', category: 'portable', code: '手 01' }])[0].radioCount, undefined);
+});
+
+test('手提台分欄：舊資料依順序由上往下平均分五欄', () => {
+  const items = Array.from({ length: 10 }, (_, i) => ({ id: `p${i}`, category: 'portable' as const, code: `P${i}`, plate: '', status: 'in' as const, note: '' }));
+  const lanes = portableLanes(items);
+  assert.deepEqual(items.map(item => lanes.get(item.id)), [0, 0, 1, 1, 2, 2, 3, 3, 4, 4]);
+  const fixed = materializeLanes(items);
+  assert.deepEqual(fixed.map(item => item.lane), [0, 0, 1, 1, 2, 2, 3, 3, 4, 4]);
+  assert.equal(materializeLanes(fixed), fixed);
+});
+
+test('手提台分欄：已存欄位不變，沒欄位的放最短欄，正規化保留合法欄位', () => {
+  const base = { category: 'portable' as const, code: '', plate: '', status: 'in' as const, note: '' };
+  const items = [
+    { ...base, id: 'a', lane: 0 }, { ...base, id: 'b', lane: 0 }, { ...base, id: 'c', lane: 1 },
+    { ...base, id: 'd', lane: 2 }, { ...base, id: 'e' },
+  ];
+  assert.equal(portableLanes(items).get('e'), 3);
+  assert.equal(shortestLane(items, 3), 1);
+  assert.equal(setRadioLane(items, 'e', 9).find(i => i.id === 'e')!.lane, 4);
+  const normalized = normalizeRadioItems([{ ...base, id: 'x', lane: 2 }, { ...base, id: 'y', lane: 7 }]);
+  assert.equal(normalized[0].lane, 2);
+  assert.equal('lane' in normalized[1], false);
+});
+
+test('跨欄拖到某台上：依位置排在前或後，並改成目標類別', () => {
+  const base = { plate: '', status: 'in' as const, note: '' };
+  const items = [
+    { ...base, id: 'v', category: 'vehicle' as const, code: '13' },
+    { ...base, id: 'a', category: 'portable' as const, code: 'A' },
+    { ...base, id: 'b', category: 'portable' as const, code: 'B' },
+  ];
+  assert.deepEqual(moveRadioItemNear(items, 'v', 'b', false).map(i => i.id), ['a', 'v', 'b']);
+  assert.deepEqual(moveRadioItemNear(items, 'v', 'b', true).map(i => i.id), ['a', 'b', 'v']);
+  assert.equal(moveRadioItemNear(items, 'v', 'a', false)[0].category, 'portable');
 });

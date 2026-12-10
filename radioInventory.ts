@@ -40,6 +40,10 @@ export const clampRadioCount = (value: unknown) => {
 export const radioCountOf = (item: RadioItem) =>
   item.category === 'vehicle' ? clampRadioCount(item.radioCount ?? 1) : 1;
 
+export const PORTABLE_LANES = 5;
+const isLane = (value: unknown): value is number =>
+  Number.isInteger(value) && (value as number) >= 0 && (value as number) < PORTABLE_LANES;
+
 export const normalizeRadioItems = (raw: unknown): RadioItem[] =>
   toArray(raw)
     .filter(item => item && typeof item.id === 'string' && CATEGORY_IDS.has(item.category))
@@ -56,6 +60,7 @@ export const normalizeRadioItems = (raw: unknown): RadioItem[] =>
       if (item.category === 'portable' && typeof item.linkedVehicleId === 'string' && item.linkedVehicleId) {
         normalized.linkedVehicleId = item.linkedVehicleId;
       }
+      if (item.category === 'portable' && isLane(item.lane)) normalized.lane = item.lane;
       return normalized;
     });
 
@@ -197,6 +202,19 @@ export const moveRadioItem = (items: RadioItem[], activeId: string, overId: stri
   return next;
 };
 
+// 跨欄拖到某台上：依放下的位置排在它前面或後面，並改成它的類別
+export const moveRadioItemNear = (items: RadioItem[], activeId: string, overId: string, after: boolean): RadioItem[] => {
+  if (activeId === overId) return items;
+  const moved = items.find(item => item.id === activeId);
+  const target = items.find(item => item.id === overId);
+  if (!moved || !target) return items;
+  const rest = items.filter(item => item.id !== activeId);
+  const index = rest.findIndex(item => item.id === overId) + (after ? 1 : 0);
+  const next = [...rest];
+  next.splice(index, 0, { ...moved, category: target.category });
+  return next;
+};
+
 // 拖到某一欄的空白處：移到該類別最後
 export const moveRadioItemToCategory = (items: RadioItem[], id: string, category: RadioCategory): RadioItem[] => {
   const target = items.find(item => item.id === id);
@@ -217,3 +235,44 @@ export const insertRadioItem = (items: RadioItem[], item: RadioItem, afterId?: s
   next.splice(index + 1, 0, item);
   return next;
 };
+
+// 手提台分欄：有存欄位的照存的；舊資料全部沒有時，依原順序由上往下平均分五欄；
+// 只有部分沒有時（例如舊版新增的），放到當下最短的一欄
+export const portableLanes = (items: RadioItem[]): Map<string, number> => {
+  const portables = items.filter(item => item.category === 'portable');
+  const lanes = new Map<string, number>();
+  if (portables.every(item => !isLane(item.lane))) {
+    const perLane = Math.max(1, Math.ceil(portables.length / PORTABLE_LANES));
+    portables.forEach((item, i) => lanes.set(item.id, Math.min(PORTABLE_LANES - 1, Math.floor(i / perLane))));
+    return lanes;
+  }
+  const sizes = Array(PORTABLE_LANES).fill(0);
+  portables.forEach(item => {
+    if (isLane(item.lane)) { lanes.set(item.id, item.lane); sizes[item.lane] += 1; }
+  });
+  portables.forEach(item => {
+    if (lanes.has(item.id)) return;
+    const lane = sizes.indexOf(Math.min(...sizes));
+    lanes.set(item.id, lane);
+    sizes[lane] += 1;
+  });
+  return lanes;
+};
+
+// 把算出來的欄位寫進每台手提台，之後新增、刪除才不會讓其他台換欄
+export const materializeLanes = (items: RadioItem[]): RadioItem[] => {
+  if (items.every(item => item.category !== 'portable' || isLane(item.lane))) return items;
+  const lanes = portableLanes(items);
+  return items.map(item => item.category === 'portable' && !isLane(item.lane) ? { ...item, lane: lanes.get(item.id) } : item);
+};
+
+export const shortestLane = (items: RadioItem[], laneCount: number = PORTABLE_LANES): number => {
+  const sizes = Array(laneCount).fill(0);
+  portableLanes(items).forEach(lane => { sizes[Math.min(lane, laneCount - 1)] += 1; });
+  return sizes.indexOf(Math.min(...sizes));
+};
+
+export const setRadioLane = (items: RadioItem[], id: string, lane: number): RadioItem[] =>
+  items.map(item => item.id === id && item.category === 'portable'
+    ? { ...item, lane: Math.max(0, Math.min(PORTABLE_LANES - 1, lane)) }
+    : item);

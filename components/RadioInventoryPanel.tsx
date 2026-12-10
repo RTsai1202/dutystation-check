@@ -1,14 +1,18 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import ReactDOM from 'react-dom';
 import {
   DndContext,
   closestCenter,
+  pointerWithin,
   KeyboardSensor,
   PointerSensor,
   useSensor,
   useSensors,
   useDroppable,
+  DragOverlay,
+  type CollisionDetection,
   type DragEndEvent,
+  type DragMoveEvent,
 } from '@dnd-kit/core';
 import {
   SortableContext,
@@ -17,7 +21,7 @@ import {
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { Check, Edit2, GripVertical, History, Plus, RotateCcw, Trash2, X } from 'lucide-react';
+import { Check, ChevronDown, Edit2, GripVertical, History, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import { WalkieTalkieIcon } from './WalkieTalkieIcon';
 import { RadioCategory, RadioItem, RadioLogEntry, RadioStatus } from '../types';
 import {
@@ -28,6 +32,7 @@ import {
   insertRadioItem,
   moveRadioItem,
   moveRadioItemToCategory,
+  moveRadioItemNear,
   radioAwayLines,
   radioDisplayName,
   removeRadioItem,
@@ -38,6 +43,11 @@ import {
   radioStatusLabel,
   resetAllInStation,
   setRadioStatus,
+  materializeLanes,
+  portableLanes,
+  setRadioLane,
+  shortestLane,
+  PORTABLE_LANES,
 } from '../radioInventory';
 
 type TextField = 'code' | 'plate' | 'note';
@@ -73,6 +83,43 @@ const RadioInventoryPanel: React.FC<{
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [showLog, setShowLog] = useState(false);
+  const [celebrating, setCelebrating] = useState(false);
+  const [showFixed, setShowFixed] = useState(false);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [overLane, setOverLane] = useState<number | null>(null);
+  // 跨欄拖曳時顯示藍色插入線：插在某台前後，或排到某欄最後
+  const [dropHint, setDropHint] = useState<DropHint>(null);
+  const [laneCount, setLaneCount] = useState(PORTABLE_LANES);
+  const laneBoxRef = useRef<HTMLDivElement>(null);
+
+  // 寫入前補上手提台的欄位，舊資料第一次異動後就固定
+  const emit = (list: RadioItem[], entries?: RadioLogEntry[]) => onChange(materializeLanes(list), entries);
+
+  // 依手提台區塊寬度決定排幾欄：每欄至少 12.25rem，最多五欄
+  useLayoutEffect(() => {
+    const box = laneBoxRef.current;
+    if (!box) return;
+    const update = () => {
+      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      setLaneCount(Math.max(1, Math.min(PORTABLE_LANES, Math.floor((box.clientWidth + 0.5 * rem) / (12.75 * rem)))));
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, []);
+  const fixedRef = useRef<HTMLDivElement>(null);
+
+  // 清點完畢：慶祝動畫播完後關閉面板
+  const handleDone = () => {
+    if (celebrating) return;
+    if (edit) commitEdit();
+    setCelebrating(true);
+    window.setTimeout(() => {
+      setCelebrating(false);
+      onClose?.();
+    }, 1300);
+  };
 
   // 依類別排好，畫面順序與拖曳順序一致
   const ordered = useMemo(
@@ -83,6 +130,8 @@ const RadioInventoryPanel: React.FC<{
   const vehicleCounts = useMemo(() => countVehicles(items), [items]);
   const vehicles = useMemo(() => ordered.filter(item => item.category === 'vehicle'), [ordered]);
   const awayLines = useMemo(() => radioAwayLines(ordered), [ordered]);
+  const laneMap = useMemo(() => portableLanes(ordered), [ordered]);
+  const displayLane = (id: string) => Math.min(laneMap.get(id) ?? 0, laneCount - 1);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
@@ -95,13 +144,23 @@ const RadioInventoryPanel: React.FC<{
     return () => window.clearTimeout(timer);
   }, [confirmReset]);
 
+  useEffect(() => {
+    if (!showFixed) return;
+    const handlePointer = (e: MouseEvent) => {
+      if (menu) return;
+      if (fixedRef.current && !fixedRef.current.contains(e.target as Node)) setShowFixed(false);
+    };
+    document.addEventListener('mousedown', handlePointer);
+    return () => document.removeEventListener('mousedown', handlePointer);
+  }, [showFixed, menu]);
+
   const startEdit = (item: RadioItem, field: EditState['field']) => {
     setDraft({ code: item.code, plate: item.plate, note: item.note });
     setEdit({ id: item.id, field });
   };
 
   const removeItem = (id: string) => {
-    onChange(removeRadioItem(ordered, id));
+    emit(removeRadioItem(ordered, id));
     if (edit?.id === id) setEdit(null);
     if (newId === id) setNewId(null);
   };
@@ -118,7 +177,7 @@ const RadioInventoryPanel: React.FC<{
 
   const commitEdit = () => {
     if (!edit) return;
-    onChange(applyDraft(ordered));
+    emit(applyDraft(ordered));
     setEdit(null);
     setNewId(null);
   };
@@ -135,19 +194,24 @@ const RadioInventoryPanel: React.FC<{
     const base = applyDraft(ordered);
     const item: RadioItem = { id: `radio_${Date.now()}`, category, code: '', plate: '', status: 'in', note: '' };
     if (category === 'vehicle') item.radioCount = 1;
-    onChange(insertRadioItem(base, item, afterId && base.some(i => i.id === afterId) ? afterId : undefined));
+    const after = afterId && base.some(i => i.id === afterId) ? afterId : undefined;
+    if (category === 'portable') {
+      const afterItem = after ? base.find(i => i.id === after) : undefined;
+      item.lane = afterItem?.category === 'portable' ? displayLane(afterItem.id) : shortestLane(base, laneCount);
+    }
+    emit(insertRadioItem(base, item, after));
     setNewId(item.id);
     setDraft({ code: '', plate: '', note: '' });
     setEdit({ id: item.id, field: 'row' });
   };
 
   const changeRadioCount = (id: string, delta: number) => {
-    onChange(ordered.map(item => item.id === id ? { ...item, radioCount: clampRadioCount(radioCountOf(item) + delta) } : item));
+    emit(ordered.map(item => item.id === id ? { ...item, radioCount: clampRadioCount(radioCountOf(item) + delta) } : item));
   };
 
   const changeStatus = (id: string, status: RadioStatus) => {
     const result = setRadioStatus(ordered, id, status);
-    if (result.entries.length) onChange(result.items, result.entries);
+    if (result.entries.length) emit(result.items, result.entries);
   };
 
   const handleReset = () => {
@@ -157,18 +221,84 @@ const RadioInventoryPanel: React.FC<{
     }
     setConfirmReset(false);
     const result = resetAllInStation(ordered);
-    onChange(result.items, result.entries);
+    emit(result.items, result.entries);
   };
 
   const handleDragEnd = (event: DragEndEvent) => {
+    setActiveId(null);
     const { active, over } = event;
     if (!over || active.id === over.id) return;
+    setOverLane(null);
+    setDropHint(null);
+    const dragId = String(active.id);
     const overId = String(over.id);
-    if (overId.startsWith(COLUMN_PREFIX)) {
-      onChange(moveRadioItemToCategory(ordered, String(active.id), overId.slice(COLUMN_PREFIX.length) as RadioCategory));
+    const base = materializeLanes(ordered);
+    if (overId.startsWith(LANE_PREFIX)) {
+      emit(setRadioLane(moveRadioItemToCategory(base, dragId, 'portable'), dragId, Number(overId.slice(LANE_PREFIX.length))));
       return;
     }
-    onChange(moveRadioItem(ordered, String(active.id), overId));
+    if (overId.startsWith(COLUMN_PREFIX)) {
+      const category = overId.slice(COLUMN_PREFIX.length) as RadioCategory;
+      const moved = moveRadioItemToCategory(base, dragId, category);
+      emit(category === 'portable' ? setRadioLane(moved, dragId, shortestLane(base, laneCount)) : moved);
+      return;
+    }
+    const dragged = base.find(item => item.id === dragId);
+    const target = base.find(item => item.id === overId);
+    if (!dragged || !target) return;
+    const sameList = dragged.category === target.category
+      && (target.category !== 'portable' || displayLane(dragId) === displayLane(overId));
+    let moved: RadioItem[];
+    if (sameList) {
+      moved = moveRadioItem(base, dragId, overId);
+    } else {
+      moved = moveRadioItemNear(base, dragId, overId, isLowerHalf(event));
+    }
+    emit(target.category === 'portable' ? setRadioLane(moved, dragId, displayLane(overId)) : moved);
+  };
+
+  // 滑鼠所在的卡片優先，其次是手提台的某一欄，最後才是整個類別欄
+  const collision: CollisionDetection = (args) => {
+    const within = pointerWithin(args);
+    if (within.length) {
+      const rank = (id: string) => id.startsWith(COLUMN_PREFIX) ? 2 : id.startsWith(LANE_PREFIX) ? 1 : 0;
+      return [...within].sort((a, b) => rank(String(a.id)) - rank(String(b.id))).slice(0, 1);
+    }
+    return closestCenter(args);
+  };
+
+  // 同一欄內由排序動畫讓位；跨欄時才需要插入線
+  const hintFor = (event: DragMoveEvent): DropHint => {
+    const { active, over } = event;
+    if (!over) return null;
+    const dragId = String(active.id);
+    const overId = String(over.id);
+    if (overId === dragId) return null;
+    if (overId.startsWith(LANE_PREFIX)) return { kind: 'lane', lane: Number(overId.slice(LANE_PREFIX.length)) };
+    if (overId.startsWith(COLUMN_PREFIX)) {
+      const category = overId.slice(COLUMN_PREFIX.length) as RadioCategory;
+      return category === 'portable'
+        ? { kind: 'lane', lane: Math.min(shortestLane(ordered, laneCount), laneCount - 1) }
+        : { kind: 'end', category };
+    }
+    const dragged = ordered.find(item => item.id === dragId);
+    const target = ordered.find(item => item.id === overId);
+    if (!dragged || !target) return null;
+    const sameList = dragged.category === target.category
+      && (target.category !== 'portable' || displayLane(dragId) === displayLane(overId));
+    return sameList ? null : { kind: 'item', id: overId, after: isLowerHalf(event) };
+  };
+
+  const updateHint = (event: DragMoveEvent) => {
+    const next = hintFor(event);
+    setDropHint(prev => JSON.stringify(prev) === JSON.stringify(next) ? prev : next);
+  };
+
+  const laneOfOver = (overId: string | null): number | null => {
+    if (!overId) return null;
+    if (overId.startsWith(LANE_PREFIX)) return Number(overId.slice(LANE_PREFIX.length));
+    const target = ordered.find(item => item.id === overId);
+    return target?.category === 'portable' ? displayLane(target.id) : null;
   };
 
   const openMenu = (e: React.MouseEvent, category: RadioCategory, itemId?: string) => {
@@ -176,6 +306,26 @@ const RadioInventoryPanel: React.FC<{
     e.stopPropagation();
     setMenu({ x: e.clientX, y: e.clientY, category, itemId });
   };
+
+  const renderCard = (item: RadioItem) => (
+    <RadioCard
+      key={item.id}
+      item={item}
+      vehicles={vehicles}
+      edit={edit?.id === item.id ? edit.field : null}
+      draft={draft}
+      onDraftChange={setDraft}
+      onStartEdit={(field) => startEdit(item, field)}
+      onCommit={commitEdit}
+      onCancel={cancelEdit}
+      onStatus={(status) => changeStatus(item.id, status)}
+      onRadioCount={(delta) => changeRadioCount(item.id, delta)}
+      onLink={(vehicleId) => emit(setLinkedVehicle(ordered, item.id, vehicleId))}
+      onContextMenu={(e) => openMenu(e, item.category, item.id)}
+      dropLine={dropHint?.kind === 'item' && dropHint.id === item.id ? (dropHint.after ? 'after' : 'before') : undefined}
+    />
+  );
+  const fixedCards = ordered.filter(item => item.category === 'fixed');
 
   const summary: Array<{ label: string; inStation: number; total: number }> = [
     { label: '車輛', ...vehicleCounts },
@@ -204,6 +354,12 @@ const RadioInventoryPanel: React.FC<{
           >
             <RotateCcw size={14} /> {confirmReset ? '確定全部在隊並清空備註？' : '全部恢復在隊'}
           </button>
+          <button
+            onClick={handleDone}
+            className="flex items-center gap-1 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-bold text-white shadow-sm transition-colors hover:bg-emerald-600"
+          >
+            <Check size={14} strokeWidth={3} /> 清點完畢
+          </button>
           {onClose && (
             <button onClick={onClose} className="rounded-lg p-1.5 text-white/70 hover:bg-white/20 hover:text-white" title="關閉">
               <X size={18} />
@@ -213,14 +369,56 @@ const RadioInventoryPanel: React.FC<{
       </div>
 
       <div className="grid shrink-0 grid-cols-2 gap-3 border-b border-gray-200 bg-white px-5 py-3 md:grid-cols-4 xl:grid-cols-[repeat(4,minmax(0,1fr))_minmax(0,1.8fr)]">
-        {summary.map(s => (
-          <div key={s.label} className="rounded-xl bg-slate-100 px-4 py-2">
-            <div className="text-xs font-bold text-slate-500">{s.label}</div>
+        {summary.map(s => {
+          const value = (
             <div className="text-2xl font-extrabold text-slate-900">
               {s.inStation}<span className="ml-1 text-base font-bold text-slate-400">/ {s.total}</span>
             </div>
-          </div>
-        ))}
+          );
+          if (s.label !== '固定台') {
+            return (
+              <div key={s.label} className="rounded-xl bg-slate-100 px-4 py-2">
+                <div className="text-xs font-bold text-slate-500">{s.label}</div>
+                {value}
+              </div>
+            );
+          }
+          return (
+            <div key={s.label} ref={fixedRef} className="relative">
+              <button
+                onClick={() => setShowFixed(v => !v)}
+                className={`group/fixed flex w-full items-center justify-between rounded-xl px-4 py-2 text-left transition-colors ${showFixed ? 'bg-indigo-100 ring-2 ring-indigo-200' : 'bg-slate-100 hover:bg-slate-200/70'}`}
+              >
+                <div>
+                  <div className="text-xs font-bold text-slate-500">{s.label}</div>
+                  {value}
+                </div>
+                <ChevronDown size={16} className={`text-slate-400 transition-transform ${showFixed ? 'rotate-180 text-indigo-500' : 'opacity-0 group-hover/fixed:opacity-100'}`} />
+              </button>
+              {showFixed && (
+                <div className="absolute left-0 top-full z-30 mt-2 w-[20rem] overflow-hidden rounded-xl border border-gray-200 bg-white shadow-2xl">
+                  <div className="flex items-center justify-between bg-indigo-50 px-3 py-2" onContextMenu={(e) => openMenu(e, 'fixed')}>
+                    <span className="text-sm font-bold text-indigo-900">固定台</span>
+                    <button
+                      onClick={() => addItem('fixed')}
+                      className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-bold text-indigo-600 hover:bg-indigo-100"
+                    >
+                      <Plus size={14} /> 新增
+                    </button>
+                  </div>
+                  <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+                    <div className="max-h-80 min-h-[48px] overflow-y-auto" onContextMenu={(e) => openMenu(e, 'fixed')}>
+                      <SortableContext items={fixedCards.map(item => item.id)} strategy={verticalListSortingStrategy}>
+                        {fixedCards.map(renderCard)}
+                      </SortableContext>
+                      {fixedCards.length === 0 && <div className="py-3 text-center text-sm text-gray-400">還沒有固定台</div>}
+                    </div>
+                  </DndContext>
+                </div>
+              )}
+            </div>
+          );
+        })}
         <div className={`col-span-2 rounded-xl px-4 py-2 md:col-span-4 xl:col-span-1 ${awayLines.length ? 'bg-orange-50' : 'bg-green-50'}`}>
           <div className="text-xs font-bold text-slate-500">不在隊</div>
           {awayLines.length === 0 ? (
@@ -258,9 +456,17 @@ const RadioInventoryPanel: React.FC<{
         </div>
       )}
 
-      <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
-        <div className="grid min-h-0 flex-1 grid-cols-1 content-start gap-3 overflow-y-auto p-4 lg:grid-cols-[1.25fr_1fr_0.8fr] lg:overflow-hidden">
-          {RADIO_CATEGORIES.map(category => {
+      <DndContext
+        sensors={sensors}
+        collisionDetection={collision}
+        onDragStart={(e) => setActiveId(String(e.active.id))}
+        onDragOver={(e) => { setOverLane(laneOfOver(e.over ? String(e.over.id) : null)); updateHint(e); }}
+        onDragMove={updateHint}
+        onDragEnd={handleDragEnd}
+        onDragCancel={() => { setActiveId(null); setOverLane(null); setDropHint(null); }}
+      >
+        <div className="grid min-h-0 flex-1 grid-cols-1 content-start gap-3 overflow-y-auto p-4 lg:grid-cols-[18.5rem_minmax(0,1fr)] lg:overflow-hidden">
+          {RADIO_CATEGORIES.filter(category => category.id !== 'fixed').map(category => {
             const cards = ordered.filter(item => item.category === category.id);
             const count = counts[category.id];
             return (
@@ -286,32 +492,45 @@ const RadioInventoryPanel: React.FC<{
                     <Plus size={14} /> 新增
                   </button>
                 </div>
-                <div className="min-h-[60px] lg:flex-1 lg:overflow-y-auto" onContextMenu={(e) => openMenu(e, category.id)}>
-                  <SortableContext items={cards.map(item => item.id)} strategy={verticalListSortingStrategy}>
-                    {cards.map(item => (
-                      <RadioCard
-                        key={item.id}
-                        item={item}
-                        vehicles={vehicles}
-                        edit={edit?.id === item.id ? edit.field : null}
-                        draft={draft}
-                        onDraftChange={setDraft}
-                        onStartEdit={(field) => startEdit(item, field)}
-                        onCommit={commitEdit}
-                        onCancel={cancelEdit}
-                        onStatus={(status) => changeStatus(item.id, status)}
-                        onRadioCount={(delta) => changeRadioCount(item.id, delta)}
-                        onLink={(vehicleId) => onChange(setLinkedVehicle(ordered, item.id, vehicleId))}
-                        onContextMenu={(e) => openMenu(e, item.category, item.id)}
-                      />
-                    ))}
-                  </SortableContext>
-                </div>
+                {category.id === 'portable' ? (
+                  <div className="min-h-[60px] lg:flex-1 lg:overflow-y-auto" onContextMenu={(e) => openMenu(e, category.id)}>
+                    <div
+                      ref={laneBoxRef}
+                      className="grid min-h-full gap-x-2"
+                      style={{ gridTemplateColumns: `repeat(${laneCount}, minmax(0, 1fr))` }}
+                    >
+                      {Array.from({ length: laneCount }, (_, lane) => {
+                        const laneCards = cards.filter(item => displayLane(item.id) === lane);
+                        return (
+                          <PortableLane key={lane} lane={lane} highlight={overLane === lane}>
+                            <SortableContext items={laneCards.map(item => item.id)} strategy={verticalListSortingStrategy}>
+                              {laneCards.map(renderCard)}
+                            </SortableContext>
+                            {dropHint?.kind === 'lane' && dropHint.lane === lane && <DropLine className="relative mt-1" />}
+                          </PortableLane>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="min-h-[60px] lg:flex-1 lg:overflow-y-auto" onContextMenu={(e) => openMenu(e, category.id)}>
+                    <SortableContext items={cards.map(item => item.id)} strategy={verticalListSortingStrategy}>
+                      {cards.map(renderCard)}
+                    </SortableContext>
+                    {dropHint?.kind === 'end' && dropHint.category === category.id && <DropLine className="relative mt-1" />}
+                  </div>
+                )}
               </RadioColumn>
             );
           })}
         </div>
+        {/* 拖曳時的卡片浮在最上層，跨欄拖也不會被欄位邊界裁掉 */}
+        <DragOverlay dropAnimation={null}>
+          {activeId ? <DragPreview item={ordered.find(item => item.id === activeId)} /> : null}
+        </DragOverlay>
       </DndContext>
+
+      {celebrating && <DoneCelebration />}
 
       {menu && (
         <RadioContextMenu
@@ -337,7 +556,107 @@ const RadioInventoryPanel: React.FC<{
   );
 };
 
+const CONFETTI_COLORS = ['#10b981', '#38bdf8', '#f59e0b', '#f472b6', '#a78bfa', '#34d399'];
+
+// 清點完畢的慶祝效果：綠圈彈出、勾勾一筆畫出、彩點散開
+const DoneCelebration: React.FC = () => {
+  const dots = Array.from({ length: 14 }, (_, i) => {
+    const angle = (i / 14) * Math.PI * 2;
+    const dist = 92 + (i % 3) * 16;
+    return {
+      x: Math.cos(angle) * dist,
+      y: Math.sin(angle) * dist,
+      color: CONFETTI_COLORS[i % CONFETTI_COLORS.length],
+      size: 7 + (i % 3) * 2,
+      delay: 120 + (i % 4) * 25,
+    };
+  });
+  return ReactDOM.createPortal(
+    <div className="pointer-events-none fixed inset-0 z-[10060] flex items-center justify-center">
+      <style>{`
+        @keyframes rc-backdrop { 0% { opacity: 0 } 15% { opacity: 1 } 80% { opacity: 1 } 100% { opacity: 0 } }
+        @keyframes rc-pop { 0% { transform: scale(0.3); opacity: 0 } 45% { transform: scale(1.08); opacity: 1 } 65% { transform: scale(0.97) } 80% { transform: scale(1) } 100% { transform: scale(1); opacity: 1 } }
+        @keyframes rc-fadeout { 0%, 78% { opacity: 1 } 100% { opacity: 0; transform: scale(0.92) } }
+        @keyframes rc-ring { 0% { transform: scale(0.8); opacity: 0.6 } 100% { transform: scale(1.9); opacity: 0 } }
+        @keyframes rc-draw { to { stroke-dashoffset: 0 } }
+        @keyframes rc-burst { 0% { transform: translate(0, 0) scale(0.4); opacity: 0 } 25% { opacity: 1 } 100% { transform: translate(var(--dx), var(--dy)) scale(1); opacity: 0 } }
+        @media (prefers-reduced-motion: reduce) {
+          .rc-anim, .rc-ring, .rc-dot { animation: rc-backdrop 1.3s ease both !important; }
+          .rc-check { stroke-dashoffset: 0 !important; animation: none !important; }
+        }
+      `}</style>
+      <div className="absolute inset-0 bg-white/40 backdrop-blur-[1px]" style={{ animation: 'rc-backdrop 1.3s ease both' }} />
+      <div className="relative" style={{ animation: 'rc-fadeout 1.3s ease both' }}>
+        <div className="rc-ring absolute inset-0 rounded-full bg-emerald-400" style={{ animation: 'rc-ring 0.9s 0.15s ease-out both' }} />
+        {dots.map((d, i) => (
+          <span
+            key={i}
+            className="rc-dot absolute left-1/2 top-1/2 rounded-full"
+            style={{
+              width: d.size, height: d.size, marginLeft: -d.size / 2, marginTop: -d.size / 2,
+              background: d.color,
+              ['--dx' as string]: `${d.x}px`, ['--dy' as string]: `${d.y}px`,
+              animation: `rc-burst 0.8s ${d.delay}ms cubic-bezier(0.2, 0.7, 0.3, 1) both`,
+            } as React.CSSProperties}
+          />
+        ))}
+        <div
+          className="rc-anim relative flex h-32 w-32 items-center justify-center rounded-full bg-emerald-500 shadow-2xl shadow-emerald-500/40"
+          style={{ animation: 'rc-pop 0.55s cubic-bezier(0.2, 0.9, 0.3, 1.2) both' }}
+        >
+          <svg width="68" height="68" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth={3} strokeLinecap="round" strokeLinejoin="round">
+            <path className="rc-check" d="M5 12.5l4.5 4.5L19 7.5" strokeDasharray="24" strokeDashoffset="24" style={{ animation: 'rc-draw 0.4s 0.3s ease-out forwards' }} />
+          </svg>
+        </div>
+      </div>
+      <div className="absolute mt-56 text-lg font-extrabold text-emerald-700" style={{ animation: 'rc-backdrop 1.3s 0.1s ease both' }}>清點完畢</div>
+    </div>,
+    document.body,
+  );
+};
+
+const DragPreview: React.FC<{ item?: RadioItem }> = ({ item }) => {
+  if (!item) return null;
+  return (
+    <div className="inline-flex max-w-full cursor-grabbing items-center gap-2 rounded-lg border border-blue-300 bg-white/95 px-2 py-1.5 shadow-xl ring-2 ring-blue-100">
+      <GripVertical size={15} className="shrink-0 text-gray-400" />
+      <span className="truncate text-sm font-bold text-gray-900">{item.code || '未命名'}</span>
+      <span className={`ml-auto shrink-0 rounded-md px-1.5 py-0.5 text-xs font-bold ${STATUS_ACTIVE[item.status]}`}>{radioStatusLabel(item.status)}</span>
+    </div>
+  );
+};
+
+type DropHint =
+  | { kind: 'item'; id: string; after: boolean }
+  | { kind: 'lane'; lane: number }
+  | { kind: 'end'; category: RadioCategory }
+  | null;
+
+// 拖曳中的卡片中心低於目標卡片中心，就算放在目標後面
+const isLowerHalf = (event: { active: DragMoveEvent['active']; over: DragMoveEvent['over'] }): boolean => {
+  const rect = event.active.rect.current.translated;
+  if (!rect || !event.over) return true;
+  return rect.top + rect.height / 2 > event.over.rect.top + event.over.rect.height / 2;
+};
+
+const DropLine: React.FC<{ className?: string }> = ({ className = '' }) => (
+  <div className={`pointer-events-none mx-1 h-[3px] rounded-full bg-blue-500 shadow-[0_0_0_3px_rgba(59,130,246,0.18)] ${className}`}>
+    <span className="absolute -left-1 -top-[3px] h-[9px] w-[9px] rounded-full border-2 border-blue-500 bg-white" />
+  </div>
+);
+
 const COLUMN_PREFIX = 'column:';
+const LANE_PREFIX = 'lane:';
+
+// 手提台的每一欄各自是放置區，拖到欄內空白處就排到該欄最後
+const PortableLane: React.FC<{ lane: number; highlight: boolean; children: React.ReactNode }> = ({ lane, highlight, children }) => {
+  const { setNodeRef } = useDroppable({ id: `${LANE_PREFIX}${lane}` });
+  return (
+    <div ref={setNodeRef} className={`min-h-[60px] rounded-lg transition-colors ${highlight ? 'bg-blue-50/70' : ''}`}>
+      {children}
+    </div>
+  );
+};
 
 // 每一欄也是放置區，拖到空白處就移到該類別最後
 const RadioColumn: React.FC<{ category: RadioCategory; children: React.ReactNode }> = ({ category, children }) => {
@@ -350,6 +669,12 @@ const RadioColumn: React.FC<{ category: RadioCategory; children: React.ReactNode
       {children}
     </div>
   );
+};
+
+const CODE_WIDTH: Record<RadioCategory, string> = {
+  vehicle: 'w-14 shrink-0',
+  portable: 'min-w-0 flex-1',
+  fixed: 'min-w-0 flex-1',
 };
 
 const RadioCard: React.FC<{
@@ -365,13 +690,15 @@ const RadioCard: React.FC<{
   onRadioCount: (delta: number) => void;
   onLink: (vehicleId: string | null) => void;
   onContextMenu: (e: React.MouseEvent) => void;
-}> = ({ item, vehicles, edit, draft, onDraftChange, onStartEdit, onCommit, onCancel, onStatus, onRadioCount, onLink, onContextMenu }) => {
+  dropLine?: 'before' | 'after';
+}> = ({ item, vehicles, edit, draft, onDraftChange, onStartEdit, onCommit, onCancel, onStatus, onRadioCount, onLink, onContextMenu, dropLine }) => {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: item.id });
   const style: React.CSSProperties = {
     transform: CSS.Translate.toString(transform),
     transition,
     position: 'relative',
     zIndex: isDragging ? 10 : undefined,
+    opacity: isDragging ? 0.35 : undefined,
   };
 
   const isEditing = (field: TextField) => edit === 'row' || edit === field;
@@ -416,13 +743,14 @@ const RadioCard: React.FC<{
     <div
       ref={setNodeRef}
       style={style}
-      className={`group border-b border-gray-100 px-2 py-1 ${isDragging ? 'bg-blue-50 shadow-lg' : edit ? 'bg-blue-50/40' : 'bg-white hover:bg-gray-50/70'}`}
+      className={`group border-b border-gray-100 px-2 py-1 ${isDragging ? 'bg-blue-50' : edit ? 'bg-blue-50/40' : 'bg-white hover:bg-gray-50/70'}`}
       onContextMenu={onContextMenu}
       onBlur={(e) => {
         if (edit && !e.currentTarget.contains(e.relatedTarget as Node | null)) onCommit();
       }}
     >
-      <div className="flex items-center gap-1.5">
+      {dropLine && <DropLine className={`absolute inset-x-0 z-10 ${dropLine === 'before' ? '-top-[2px]' : '-bottom-[2px]'}`} />}
+      <div className="flex items-center gap-1">
         <button
           {...attributes}
           {...listeners}
@@ -431,59 +759,78 @@ const RadioCard: React.FC<{
         >
           <GripVertical size={15} />
         </button>
-        <div className="w-24 shrink-0">{renderCell('code', '代號', 'font-bold text-gray-900')}</div>
+        <div className={CODE_WIDTH[item.category]}>{renderCell('code', '代號', 'font-bold text-gray-900')}</div>
         {item.category === 'vehicle' && (
           <>
-            <div className="w-24 shrink-0">{renderCell('plate', '車牌', 'font-mono text-xs leading-[22px] text-gray-500')}</div>
-            <div className={`inline-flex shrink-0 items-center overflow-hidden rounded-lg border border-gray-300 bg-white ${item.status === 'in' ? '' : 'opacity-40'}`} title="車裝台數量">
-              <button onClick={() => onRadioCount(-1)} disabled={n <= 0} className="h-6 w-5 font-bold text-gray-500 hover:bg-gray-100 disabled:text-gray-200" aria-label="減少車裝台">−</button>
+            <div className={`ml-auto inline-flex shrink-0 items-center overflow-hidden rounded-lg border border-gray-300 bg-white ${item.status === 'in' ? '' : 'opacity-40'}`} title="車裝台數量">
+              <button onClick={() => onRadioCount(-1)} tabIndex={edit ? -1 : undefined} disabled={n <= 0} className="h-6 w-5 font-bold text-gray-500 hover:bg-gray-100 disabled:text-gray-200" aria-label="減少車裝台">−</button>
               <span className={`min-w-[20px] text-center text-sm font-bold ${n ? 'text-gray-900' : 'text-gray-300'}`}>{n}</span>
-              <button onClick={() => onRadioCount(1)} className="h-6 w-5 font-bold text-gray-500 hover:bg-gray-100" aria-label="增加車裝台">＋</button>
+              <button onClick={() => onRadioCount(1)} tabIndex={edit ? -1 : undefined} className="h-6 w-5 font-bold text-gray-500 hover:bg-gray-100" aria-label="增加車裝台">＋</button>
             </div>
           </>
         )}
-        {item.category === 'portable' && (
-          <select
-            value={linkedVehicle?.id || ''}
-            onChange={(e) => onLink(e.target.value || null)}
-            className={`w-24 shrink-0 rounded-md border px-1 py-0.5 text-xs font-bold outline-none focus:border-blue-400 ${linkedVehicle ? 'border-sky-300 bg-sky-50 text-sky-800' : 'border-gray-200 bg-white text-gray-400'}`}
-            title="隨哪台車出勤、回隊"
-          >
-            <option value="">不隨車</option>
-            {vehicles.map(v => <option key={v.id} value={v.id}>隨 {radioDisplayName(v)}</option>)}
-          </select>
-        )}
-        <div className="ml-auto inline-flex shrink-0 overflow-hidden rounded-lg border border-gray-300">
+        {item.category === 'fixed' ? (
+          item.status === 'in' ? <div className="ml-auto" /> : (
+            <button
+              onClick={() => onStatus('in')}
+              className="ml-auto shrink-0 rounded-md bg-red-50 px-1.5 py-0.5 text-xs font-bold text-red-600 hover:bg-red-100"
+              title="改回在隊"
+            >
+              {radioStatusLabel(item.status)}・改回在隊
+            </button>
+          )
+        ) : (
+        <div className={`${item.category === 'vehicle' ? '' : 'ml-auto '}inline-flex shrink-0 overflow-hidden rounded-lg border border-gray-300`}>
           {RADIO_STATUSES.map(status => (
             <button
               key={status.id}
               onClick={() => onStatus(status.id)}
-              className={`border-r border-gray-200 px-2.5 py-0.5 text-xs font-bold transition-colors last:border-r-0 ${item.status === status.id ? STATUS_ACTIVE[status.id] : 'bg-white text-gray-500 hover:bg-gray-100'}`}
+              tabIndex={edit ? -1 : undefined}
+              className={`border-r border-gray-200 ${item.category === 'portable' ? 'px-1' : 'px-1.5'} py-0.5 text-xs font-bold transition-colors last:border-r-0 ${item.status === status.id ? STATUS_ACTIVE[status.id] : 'bg-white text-gray-500 hover:bg-gray-100'}`}
             >
               {status.label}
             </button>
           ))}
         </div>
+        )}
+      </div>
+      <div className="flex items-center gap-1 pl-6">
+        <div className="min-w-0 flex-1">{renderCell('note', '備註', 'text-xs leading-[18px] text-gray-600')}</div>
+        {item.category === 'portable' && (
+          // 沒隨車時滑鼠移上卡片才顯示；有隨車固定顯示；箭頭都只在滑鼠移上時出現
+          <div className={`relative w-[4.5rem] shrink-0 transition-opacity ${linkedVehicle ? '' : 'opacity-0 focus-within:opacity-100 group-hover:opacity-100'}`}>
+            <select
+              value={linkedVehicle?.id || ''}
+              onChange={(e) => onLink(e.target.value || null)}
+              tabIndex={edit ? -1 : undefined}
+              className={`w-full cursor-pointer appearance-none rounded-md border py-0 pl-1.5 pr-4 text-[11px] leading-[18px] font-bold outline-none focus:border-blue-400 ${linkedVehicle ? 'border-sky-200 bg-sky-50 text-sky-800 group-hover:border-sky-300' : 'border-gray-200 bg-white text-gray-400'}`}
+              title="隨哪台車出勤、回隊"
+            >
+              <option value="">不隨車</option>
+              {vehicles.map(v => <option key={v.id} value={v.id}>隨 {radioDisplayName(v)}</option>)}
+            </select>
+            <ChevronDown size={12} className="pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 text-gray-400 opacity-0 transition-opacity group-hover:opacity-100" />
+          </div>
+        )}
         {edit ? (
           <div className="flex shrink-0 gap-0.5">
-            <button onMouseDown={(e) => e.preventDefault()} onClick={onCommit} className="rounded p-1 text-green-600 hover:bg-green-50" title="完成">
+            <button onMouseDown={(e) => e.preventDefault()} onClick={onCommit} className="rounded p-0.5 text-green-600 hover:bg-green-50" title="完成">
               <Check size={15} />
             </button>
-            <button onMouseDown={(e) => e.preventDefault()} onClick={onCancel} className="rounded p-1 text-gray-400 hover:bg-gray-100" title="取消">
+            <button onMouseDown={(e) => e.preventDefault()} onClick={onCancel} className="rounded p-0.5 text-gray-400 hover:bg-gray-100" title="取消">
               <X size={15} />
             </button>
           </div>
         ) : (
           <button
             onClick={() => onStartEdit('row')}
-            className="shrink-0 rounded p-1 text-gray-300 hover:bg-blue-50 hover:text-blue-600 group-hover:text-gray-500"
+            className="shrink-0 rounded p-0.5 text-gray-300 opacity-0 transition-opacity hover:bg-blue-50 hover:text-blue-600 focus:opacity-100 group-hover:text-gray-500 group-hover:opacity-100"
             title="編輯"
           >
             <Edit2 size={13} />
           </button>
         )}
       </div>
-      <div className="pl-6">{renderCell('note', '備註', 'text-xs leading-[18px] text-gray-600')}</div>
     </div>
   );
 };
