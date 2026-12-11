@@ -3,8 +3,8 @@
     ".read": false,
     ".write": false,
     "dutystation": {
-      ".read": "auth != null && auth.token.firebase.sign_in_provider == 'password' && auth.uid == 'STATION_UID'",
-      ".write": "auth != null && auth.token.firebase.sign_in_provider == 'password' && auth.uid == 'STATION_UID' && newData.exists()",
+      ".read": "auth != null && auth.token.firebase.sign_in_provider == 'google.com' && auth.token.email_verified == true && auth.token.email.toLowerCase() == 'STATION_GOOGLE_EMAIL'",
+      ".write": "auth != null && auth.token.firebase.sign_in_provider == 'google.com' && auth.token.email_verified == true && auth.token.email.toLowerCase() == 'STATION_GOOGLE_EMAIL' && newData.exists()",
       "config": { ".validate": "newData.hasChildren()" },
       "state": { ".validate": "newData.hasChildren()" },
       "workRecords": { ".validate": "newData.hasChildren()" },

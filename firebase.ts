@@ -1,6 +1,16 @@
 import { initializeApp } from 'firebase/app';
 import { getDatabase } from 'firebase/database';
-import { browserLocalPersistence, initializeAuth, onAuthStateChanged, signInWithEmailAndPassword, User } from 'firebase/auth';
+import {
+    browserLocalPersistence,
+    browserPopupRedirectResolver,
+    getRedirectResult,
+    GoogleAuthProvider,
+    initializeAuth,
+    signInWithPopup,
+    signInWithRedirect,
+    signOut,
+    User,
+} from 'firebase/auth';
 
 const firebaseConfig = {
     apiKey: "AIzaSyAns07Sj4fQxJuUPXWt-iWsFTfkVcDVYFA",
@@ -15,33 +25,42 @@ const firebaseConfig = {
 
 const app = initializeApp(firebaseConfig);
 export const database = getDatabase(app);
-// 登入狀態存在這台裝置（localStorage），關掉瀏覽器或重開機都保持登入，不用每次輸入密碼。
-export const auth = initializeAuth(app, { persistence: browserLocalPersistence });
+// 登入狀態存在這台裝置（localStorage），關掉瀏覽器或重開機都保持登入。
+export const auth = initializeAuth(app, {
+    persistence: browserLocalPersistence,
+    popupRedirectResolver: browserPopupRedirectResolver,
+});
 
-// 分隊共用帳號的電子郵件。這不是秘密；密碼才是，密碼只存在 Firebase Auth，不寫進原始碼。
-// Firebase 主控台建立帳號時，電子郵件要和這裡完全相同。
-export const STATION_EMAIL = 'station@dutystation-check.firebaseapp.com';
-
-// 只有用分隊帳號登入才算登入；舊版留在裝置上的匿名登入不算。
-export function isStationUser(user: User | null): user is User {
-    return !!user && !user.isAnonymous;
+// 只開放分隊的 Google 帳號。哪個帳號可以讀寫只寫在線上的 RTDB 規則裡（不放公開 repo），
+// 前端只認「用 Google 登入」；其他 Google 帳號會被規則擋下（PERMISSION_DENIED），App 再顯示說明並登出。
+export function isGoogleUser(user: User | null): user is User {
+    return !!user && !user.isAnonymous && user.providerData.some((p) => p.providerId === 'google.com');
 }
 
-export function signInStation(email: string, password: string) {
-    return signInWithEmailAndPassword(auth, email.trim() || STATION_EMAIL, password);
-}
+const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-// 等到分隊帳號登入才 resolve。未登入時一直等，所以密碼畫面之前不會讀任何資料。
-export function ensureSignedIn(): Promise<void> {
-    if (isStationUser(auth.currentUser)) {
-        return Promise.resolve();
+// 一律先用彈出視窗。網站放在 GitHub Pages（不是 Firebase Hosting），
+// 手機 Safari 等會分割第三方儲存，redirect 登入回來常抓不到結果；Firebase 官方建議這種情況用 popup。
+// 彈出視窗被擋或環境不支援時，才退回 redirect。
+export async function signInWithGoogle(): Promise<void> {
+    try {
+        await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+        const code = (err as { code?: string } | null)?.code ?? '';
+        if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-environment') {
+            await signInWithRedirect(auth, googleProvider);
+            return;
+        }
+        throw err;
     }
-    return new Promise((resolve) => {
-        const unsub = onAuthStateChanged(auth, (user) => {
-            if (isStationUser(user)) {
-                unsub();
-                resolve();
-            }
-        });
-    });
+}
+
+// redirect 登入回到頁面後，取出結果（主要是為了拿到錯誤訊息）。
+export function finishRedirectSignIn() {
+    return getRedirectResult(auth);
+}
+
+export function signOutGoogle() {
+    return signOut(auth);
 }
