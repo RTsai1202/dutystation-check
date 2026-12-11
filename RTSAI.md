@@ -61,6 +61,8 @@ GitHub Actions auto-deploys to GitHub Pages on push to `master`. Base path is `/
 
 ## Notes
 
-- The app uses a simple hardcoded password gate (not a real auth system)
+- Login: Google sign-in only (`signInWithGoogle` in `firebase.ts`: popup first, redirect only when the popup is blocked; GitHub Pages is not Firebase Hosting, so redirect-first breaks on browsers that partition third-party storage). `browserLocalPersistence` keeps each device signed in. Which Google account may read/write lives only in the deployed RTDB rules, never in this public repo; the app treats PERMISSION_DENIED as "not the station account", shows a message and signs out. Nothing is read before sign-in (`useFirebaseSync(uid)`).
+- RTDB rules: `database.rules.station.json` is the target (only the station Google account, `STATION_GOOGLE_EMAIL` placeholder filled in the Firebase console, may read/write; do not commit the real email). Rollout order and rollback are in `docs/登入改版上線清單.md`; do not deploy rules before every device has logged in.
+- Do not hardcode Google Sheet/Drive links in `constants.ts`; links live in RTDB config (readable only after login).
 - dnd-kit is used for drag-and-drop reordering of tasks, handover items, and work records
 - Path alias `@/` maps to the project root

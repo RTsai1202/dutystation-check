@@ -60,10 +60,12 @@ import { WalkieTalkieIcon } from './components/WalkieTalkieIcon';
 import { RichTextEditor } from './components/RichTextEditor';
 import { RichTextDisplay } from './components/RichTextDisplay';
 
-import { useFirebaseSync } from './useFirebaseSync';
+import { PERMISSION_DENIED, useFirebaseSync } from './useFirebaseSync';
+import { auth, finishRedirectSignIn, isGoogleUser, signInWithGoogle, signOutGoogle } from './firebase';
+import { onAuthStateChanged, User } from 'firebase/auth';
 
-const ACCESS_PASSWORD = '22792947';
-const AUTH_STORAGE_KEY = 'dutystation_auth';
+// 舊版密碼閘門存在 localStorage 的記號；改用 Google 登入後清掉
+const LEGACY_AUTH_STORAGE_KEY = 'dutystation_auth';
 const DUTY_LOG_TASK_ID = 'basic_log_work';
 const LEGACY_DUTY_LOG_LINE_1 = '一、上述時間值班無異狀。';
 const LEGACY_DUTY_LOG_LINE_2 = '二、維護駐地安全、值班室清潔，無線電通訊良好。';
@@ -123,81 +125,91 @@ const buildDutyLogFromConfig = (rawConfig: Partial<DutyLogConfig> | undefined, r
   };
 };
 
-// --- 密碼驗證閘門 ---
-const PasswordGate: React.FC<{ onAuthenticated: () => void }> = ({ onAuthenticated }) => {
-  const [password, setPassword] = useState('');
-  const [error, setError] = useState(false);
-  const [shaking, setShaking] = useState(false);
+// --- 登入閘門：用 Google 登入，只開放分隊的 Google 帳號 ---
+const NOT_STATION_ACCOUNT_MESSAGE = '請用分隊 Google 帳號登入';
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (password === ACCESS_PASSWORD) {
-      localStorage.setItem(AUTH_STORAGE_KEY, 'true');
-      onAuthenticated();
-    } else {
-      setError(true);
-      setShaking(true);
-      setTimeout(() => setShaking(false), 500);
-      setPassword('');
+const loginErrorMessage = (err: unknown): string | null => {
+  const code = (err as { code?: string } | null)?.code ?? '';
+  // 使用者自己關掉視窗：不用顯示錯誤
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request' || code === 'auth/user-cancelled') return null;
+  if (code === 'auth/network-request-failed') return '連不上網路，請確認網路後再試';
+  if (code === 'auth/unauthorized-domain') return '這個網址還沒開放登入，請聯絡值班系統管理人';
+  return '暫時無法登入，請聯絡值班系統管理人';
+};
+
+const GoogleGate: React.FC<{ message: string | null }> = ({ message }) => {
+  const [error, setError] = useState<string | null>(message);
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => setError(message), [message]);
+
+  // redirect 登入回來時，把錯誤顯示出來（成功的話登入狀態會自動更新）
+  useEffect(() => {
+    finishRedirectSignIn().catch((err) => setError(loginErrorMessage(err)));
+  }, []);
+
+  const handleClick = async () => {
+    if (submitting) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      setError(loginErrorMessage(err));
+    } finally {
+      setSubmitting(false);
     }
   };
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-blue-900 to-slate-900 flex items-center justify-center p-4">
-      <div className={`bg-white/10 backdrop-blur-xl rounded-3xl shadow-2xl border border-white/20 p-8 w-full max-w-sm space-y-6 ${shaking ? 'animate-shake' : ''}`}>
+      <div className="bg-white/10 backdrop-blur-xl rounded-3xl shadow-2xl border border-white/20 p-8 w-full max-w-sm space-y-6">
         <div className="text-center space-y-3">
           <div className="w-16 h-16 bg-blue-500/20 rounded-2xl flex items-center justify-center mx-auto">
             <Lock className="w-8 h-8 text-blue-300" />
           </div>
           <h1 className="text-xl font-bold text-white">車籠埔分隊值班系統</h1>
-          <p className="text-sm text-blue-200/70">請輸入存取密碼</p>
         </div>
-
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => { setPassword(e.target.value); setError(false); }}
-              placeholder="請輸入密碼"
-              autoFocus
-              className={`w-full px-4 py-3 bg-white/10 border-2 rounded-xl text-white placeholder-blue-300/50 outline-none text-center text-lg tracking-widest transition-colors ${error ? 'border-red-400 bg-red-500/10' : 'border-white/20 focus:border-blue-400'
-                }`}
-            />
-            {error && (
-              <p className="text-red-400 text-xs text-center mt-2 font-medium">密碼錯誤，請重新輸入</p>
-            )}
-          </div>
+        <div className="space-y-3">
           <button
-            type="submit"
-            className="w-full py-3 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-xl shadow-lg shadow-blue-500/30 transition-all active:scale-95"
+            type="button"
+            onClick={() => void handleClick()}
+            disabled={submitting}
+            className="w-full py-3 bg-white hover:bg-blue-50 disabled:opacity-60 text-slate-800 font-bold rounded-xl shadow-lg transition-all active:scale-95"
           >
-            進入系統
+            {submitting ? '登入中…' : '用 Google 登入'}
           </button>
-        </form>
+          {error && (
+            <p className="text-red-300 text-sm text-center font-medium">{error}</p>
+          )}
+        </div>
       </div>
-
-      <style>{`
-        @keyframes shake {
-          0%, 100% { transform: translateX(0); }
-          20%, 60% { transform: translateX(-8px); }
-          40%, 80% { transform: translateX(8px); }
-        }
-        .animate-shake { animation: shake 0.4s ease-in-out; }
-      `}</style>
     </div>
   );
 };
 
 const App: React.FC = () => {
-  const [isAuthenticated, setIsAuthenticated] = useState(() => {
-    return localStorage.getItem(AUTH_STORAGE_KEY) === 'true';
-  });
+  // 登入狀態跟著 Firebase：undefined＝還在讀裝置上記住的登入，避免登入畫面閃一下
+  const [googleUser, setGoogleUser] = useState<User | null | undefined>(() =>
+    isGoogleUser(auth.currentUser) ? auth.currentUser : undefined
+  );
+  const [gateMessage, setGateMessage] = useState<string | null>(null);
+  useEffect(() => onAuthStateChanged(auth, (user) => {
+    setGoogleUser(isGoogleUser(user) ? user : null);
+    if (isGoogleUser(user)) localStorage.removeItem(LEGACY_AUTH_STORAGE_KEY);
+  }), []);
 
   const configLoaded = useRef(false);
 
   // --- Firebase 即時同步 ---
-  const { data: firebaseData, isLoading, error: syncError, saveConfig, saveState, saveWorkRecords, saveWorkRecordGroups, saveTrash, saveDutyLogConfig, saveRadioInventory } = useFirebaseSync();
+  const { data: firebaseData, isLoading, error: syncError, saveConfig, saveState, saveWorkRecords, saveWorkRecordGroups, saveTrash, saveDutyLogConfig, saveRadioInventory } = useFirebaseSync(googleUser ? googleUser.uid : null);
+
+  // 不是分隊 Google 帳號：規則拒絕讀取 → 說明後登出
+  useEffect(() => {
+    if (syncError !== PERMISSION_DENIED) return;
+    setGateMessage(NOT_STATION_ACCOUNT_MESSAGE);
+    void signOutGoogle();
+  }, [syncError]);
 
   // --- Configuration State ---
   const [basicTasks, setBasicTasks] = useState<TaskItem[]>(INITIAL_BASIC_TASKS);
@@ -626,9 +638,12 @@ const App: React.FC = () => {
 
 
 
-  // --- 密碼驗證 ---
-  if (!isAuthenticated) {
-    return <PasswordGate onAuthenticated={() => setIsAuthenticated(true)} />;
+  // --- 登入 ---
+  if (googleUser === undefined) {
+    return null;
+  }
+  if (googleUser === null || syncError === PERMISSION_DENIED) {
+    return <GoogleGate message={gateMessage} />;
   }
 
   if (isLoading) {

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { ref, onValue, set, get, update } from 'firebase/database';
-import { database, ensureSignedIn } from './firebase';
+import { database } from './firebase';
 import { deriveWorkRecordsInitialized } from './workRecordInitialization';
 import {
     TaskItem,
@@ -77,7 +77,16 @@ function parseFirebaseSnapshot(val: any): FirebaseData {
     };
 }
 
-export function useFirebaseSync(): UseFirebaseSyncResult {
+// 讀取被規則拒絕（登入的不是分隊 Google 帳號）時的錯誤代碼，App 會顯示說明並登出。
+export const PERMISSION_DENIED = 'PERMISSION_DENIED';
+
+const isPermissionDenied = (err: unknown): boolean => {
+    const e = err as { code?: string; message?: string } | null;
+    return `${e?.code ?? ''} ${e?.message ?? ''}`.toLowerCase().includes('permission');
+};
+
+// uid：目前登入的 Google 使用者。null（未登入）時不讀任何資料；換人登入時重新讀取。
+export function useFirebaseSync(uid: string | null): UseFirebaseSyncResult {
     const [data, setData] = useState<FirebaseData | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
@@ -89,20 +98,15 @@ export function useFirebaseSync(): UseFirebaseSyncResult {
     useEffect(() => {
         let cancelled = false;
         let unsub: (() => void) | null = null;
+        setData(null);
+        setError(null);
+        setIsLoading(true);
+        // 第零步：還沒登入就不讀資料（登入畫面之前不讀任何東西）
+        if (!uid) {
+            return;
+        }
 
         const start = async () => {
-            // 第零步：先匿名登入（RTDB 規則要求 auth != null）
-            try {
-                await ensureSignedIn();
-            } catch (err) {
-                console.error('Firebase 匿名登入失敗:', err);
-                if (!cancelled) {
-                    setError('連線失敗');
-                    setIsLoading(false);
-                }
-                return;
-            }
-            if (cancelled) return;
 
             const rootRef = ref(database, DB_PATH);
 
@@ -115,7 +119,7 @@ export function useFirebaseSync(): UseFirebaseSyncResult {
             }).catch((err) => {
                 console.error('Firebase 首次讀取失敗:', err);
                 if (cancelled) return;
-                setError('連線失敗');
+                setError(isPermissionDenied(err) ? PERMISSION_DENIED : '連線失敗');
                 setIsLoading(false);
             });
 
@@ -139,7 +143,7 @@ export function useFirebaseSync(): UseFirebaseSyncResult {
             cancelled = true;
             if (unsub) unsub();
         };
-    }, []);
+    }, [uid]);
 
     const markWrite = () => {
         lastWriteTime.current = Date.now();

@@ -33,7 +33,7 @@ export const BASIC_TASKS: TaskItem[] = [
   { id: 'basic_dispatch_sys', label: '登入派遣系統' },
   { id: 'basic_check_radio_tablet', label: '簽值班、確認無線電、平板數量' },
   { id: 'basic_check_vehicle_key', label: '確認車輛、鑰匙' },
-  { id: 'basic_update_org', label: '更新電子作戰編組表', link: 'https://docs.google.com/spreadsheets/d/1_1ymAgWqbUUO_1WuLw60aDls340fBYnr/edit?gid=1776323409#gid=1776323409' },
+  { id: 'basic_update_org', label: '更新電子作戰編組表', link: '' },
   { id: 'basic_confirm_staff', label: '再次確認派遣台上班人員 (人力即時戰力維護)' },
   { id: 'basic_log_work', label: '登打工作紀錄', link: 'https://eip.tccfd.gov.tw/login.php' },
   { id: 'basic_handover', label: '簽交班、確認無線電、平板數量' },
@@ -83,7 +83,7 @@ export const SHIFT_SECTIONS: ShiftSection[] = [
     tasks: [
       { id: 's3_flag_lower', label: '18 值班者降旗' },
       { id: 's3_eve_report', label: '收晚上通報', link: 'http://inside.fire.taichung.gov.tw/notice/login.asp' },
-      { id: 's3_duty_notes', label: '值勤記事資料確認', link: 'https://docs.google.com/spreadsheets/d/1kgj4k4F4J8xJJPFLomPdgIRenD68UB8f4VkE2l_F_9c/edit?gid=1224097373#gid=1224097373' },
+      { id: 's3_duty_notes', label: '值勤記事資料確認', link: '' },
       { id: 's3_upload_roster', label: '上傳隔天勤務表 (核章後掃描PDF) 到大隊交換系統', link: 'http://inside.fire.taichung.gov.tw/fms/login.asp' },
       { id: 's3_upload_new_sys', label: '上傳新系統勤務表截圖 (CTRL+SHIFT+S) 到大隊交換系統', subtext: '注意：要用 edge 瀏覽器', link: 'http://inside.fire.taichung.gov.tw/fms/login.asp' },
       { id: 's3_upload_bureau', label: '上傳隔天勤務表 (核章後掃描PDF) 到局(指揮中心)交換系統', link: 'http://inside.fire.taichung.gov.tw/fms/login.asp' },
