@@ -1,6 +1,6 @@
 import { initializeApp } from 'firebase/app';
 import { getDatabase } from 'firebase/database';
-import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, User } from 'firebase/auth';
+import { browserLocalPersistence, initializeAuth, onAuthStateChanged, signInWithEmailAndPassword, User } from 'firebase/auth';
 
 const firebaseConfig = {
     apiKey: "AIzaSyAns07Sj4fQxJuUPXWt-iWsFTfkVcDVYFA",
@@ -15,7 +15,8 @@ const firebaseConfig = {
 
 const app = initializeApp(firebaseConfig);
 export const database = getDatabase(app);
-export const auth = getAuth(app);
+// 登入狀態存在這台裝置（localStorage），關掉瀏覽器或重開機都保持登入，不用每次輸入密碼。
+export const auth = initializeAuth(app, { persistence: browserLocalPersistence });
 
 // 分隊共用帳號的電子郵件。這不是秘密；密碼才是，密碼只存在 Firebase Auth，不寫進原始碼。
 // Firebase 主控台建立帳號時，電子郵件要和這裡完全相同。
@@ -26,8 +27,8 @@ export function isStationUser(user: User | null): user is User {
     return !!user && !user.isAnonymous;
 }
 
-export function signInStation(password: string) {
-    return signInWithEmailAndPassword(auth, STATION_EMAIL, password);
+export function signInStation(email: string, password: string) {
+    return signInWithEmailAndPassword(auth, email.trim() || STATION_EMAIL, password);
 }
 
 // 等到分隊帳號登入才 resolve。未登入時一直等，所以密碼畫面之前不會讀任何資料。

@@ -61,7 +61,7 @@ import { RichTextEditor } from './components/RichTextEditor';
 import { RichTextDisplay } from './components/RichTextDisplay';
 
 import { useFirebaseSync } from './useFirebaseSync';
-import { auth, isStationUser, signInStation } from './firebase';
+import { auth, isStationUser, signInStation, STATION_EMAIL } from './firebase';
 import { onAuthStateChanged } from 'firebase/auth';
 
 // 舊版密碼閘門存在 localStorage 的記號；改用 Firebase 登入後登入成功時清掉
@@ -138,6 +138,7 @@ const loginErrorMessage = (err: unknown): string => {
 };
 
 const PasswordGate: React.FC<{ onAuthenticated: () => void }> = ({ onAuthenticated }) => {
+  const [email, setEmail] = useState(STATION_EMAIL);
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [shaking, setShaking] = useState(false);
@@ -148,7 +149,7 @@ const PasswordGate: React.FC<{ onAuthenticated: () => void }> = ({ onAuthenticat
     if (!password || submitting) return;
     setSubmitting(true);
     try {
-      await signInStation(password);
+      await signInStation(email, password);
       localStorage.removeItem(LEGACY_AUTH_STORAGE_KEY);
       onAuthenticated();
     } catch (err) {
@@ -172,10 +173,28 @@ const PasswordGate: React.FC<{ onAuthenticated: () => void }> = ({ onAuthenticat
           <p className="text-sm text-blue-200/70">請輸入存取密碼</p>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
+        {/* 帳號欄＋密碼欄＋submit：Chrome 與 Google 密碼管理工具才會跳出「儲存密碼」並自動填入 */}
+        <form onSubmit={handleSubmit} method="post" className="space-y-4">
+          <div className="space-y-3">
+            <label htmlFor="station-email" className="sr-only">帳號</label>
             <input
+              id="station-email"
+              name="email"
+              type="email"
+              autoComplete="username"
+              autoCapitalize="none"
+              spellCheck={false}
+              value={email}
+              onChange={(e) => { setEmail(e.target.value); setError(null); }}
+              className="w-full px-4 py-2 bg-white/5 border border-white/10 rounded-xl text-blue-100/80 outline-none text-center text-xs focus:border-blue-400"
+            />
+            <label htmlFor="station-password" className="sr-only">密碼</label>
+            <input
+              id="station-password"
+              name="password"
               type="password"
+              autoComplete="current-password"
+              required
               value={password}
               onChange={(e) => { setPassword(e.target.value); setError(null); }}
               placeholder="請輸入密碼"
