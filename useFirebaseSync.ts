@@ -91,11 +91,11 @@ export function useFirebaseSync(): UseFirebaseSyncResult {
         let unsub: (() => void) | null = null;
 
         const start = async () => {
-            // 第零步：先匿名登入（RTDB 規則要求 auth != null）
+            // 第零步：等分隊帳號登入（密碼畫面之前不讀資料）
             try {
                 await ensureSignedIn();
             } catch (err) {
-                console.error('Firebase 匿名登入失敗:', err);
+                console.error('Firebase 登入失敗:', err);
                 if (!cancelled) {
                     setError('連線失敗');
                     setIsLoading(false);

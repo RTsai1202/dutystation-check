@@ -1,0 +1,19 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "dutystation": {
+      ".read": "auth != null && auth.token.firebase.sign_in_provider == 'password' && auth.uid == 'STATION_UID'",
+      ".write": "auth != null && auth.token.firebase.sign_in_provider == 'password' && auth.uid == 'STATION_UID' && newData.exists()",
+      "config": { ".validate": "newData.hasChildren()" },
+      "state": { ".validate": "newData.hasChildren()" },
+      "workRecords": { ".validate": "newData.hasChildren()" },
+      "workRecordGroups": { ".validate": "newData.hasChildren()" },
+      "workRecordsInitialized": { ".validate": "newData.isBoolean()" },
+      "trash": { ".validate": "newData.hasChildren()" },
+      "dutyLogConfig": { ".validate": "newData.hasChildren()" },
+      "radioInventory": { ".validate": "newData.hasChildren()" },
+      "$other": { ".validate": false }
+    }
+  }
+}

@@ -61,9 +61,11 @@ import { RichTextEditor } from './components/RichTextEditor';
 import { RichTextDisplay } from './components/RichTextDisplay';
 
 import { useFirebaseSync } from './useFirebaseSync';
+import { auth, isStationUser, signInStation } from './firebase';
+import { onAuthStateChanged } from 'firebase/auth';
 
-const ACCESS_PASSWORD = '22792947';
-const AUTH_STORAGE_KEY = 'dutystation_auth';
+// 舊版密碼閘門存在 localStorage 的記號；改用 Firebase 登入後登入成功時清掉
+const LEGACY_AUTH_STORAGE_KEY = 'dutystation_auth';
 const DUTY_LOG_TASK_ID = 'basic_log_work';
 const LEGACY_DUTY_LOG_LINE_1 = '一、上述時間值班無異狀。';
 const LEGACY_DUTY_LOG_LINE_2 = '二、維護駐地安全、值班室清潔，無線電通訊良好。';
@@ -124,21 +126,38 @@ const buildDutyLogFromConfig = (rawConfig: Partial<DutyLogConfig> | undefined, r
 };
 
 // --- 密碼驗證閘門 ---
+// 密碼由 Firebase Auth 驗證（分隊共用帳號），原始碼不存密碼。
+const loginErrorMessage = (err: unknown): string => {
+  const code = (err as { code?: string } | null)?.code ?? '';
+  if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/invalid-login-credentials' || code === 'auth/missing-password') {
+    return '密碼錯誤，請重新輸入';
+  }
+  if (code === 'auth/too-many-requests') return '錯太多次，請過幾分鐘再試';
+  if (code === 'auth/network-request-failed') return '連不上網路，請確認網路後再試';
+  return '暫時無法登入，請聯絡值班系統管理人';
+};
+
 const PasswordGate: React.FC<{ onAuthenticated: () => void }> = ({ onAuthenticated }) => {
   const [password, setPassword] = useState('');
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [shaking, setShaking] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (password === ACCESS_PASSWORD) {
-      localStorage.setItem(AUTH_STORAGE_KEY, 'true');
+    if (!password || submitting) return;
+    setSubmitting(true);
+    try {
+      await signInStation(password);
+      localStorage.removeItem(LEGACY_AUTH_STORAGE_KEY);
       onAuthenticated();
-    } else {
-      setError(true);
+    } catch (err) {
+      setError(loginErrorMessage(err));
       setShaking(true);
       setTimeout(() => setShaking(false), 500);
       setPassword('');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -158,21 +177,22 @@ const PasswordGate: React.FC<{ onAuthenticated: () => void }> = ({ onAuthenticat
             <input
               type="password"
               value={password}
-              onChange={(e) => { setPassword(e.target.value); setError(false); }}
+              onChange={(e) => { setPassword(e.target.value); setError(null); }}
               placeholder="請輸入密碼"
               autoFocus
               className={`w-full px-4 py-3 bg-white/10 border-2 rounded-xl text-white placeholder-blue-300/50 outline-none text-center text-lg tracking-widest transition-colors ${error ? 'border-red-400 bg-red-500/10' : 'border-white/20 focus:border-blue-400'
                 }`}
             />
             {error && (
-              <p className="text-red-400 text-xs text-center mt-2 font-medium">密碼錯誤，請重新輸入</p>
+              <p className="text-red-400 text-xs text-center mt-2 font-medium">{error}</p>
             )}
           </div>
           <button
             type="submit"
-            className="w-full py-3 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-xl shadow-lg shadow-blue-500/30 transition-all active:scale-95"
+            disabled={submitting}
+            className="w-full py-3 bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white font-bold rounded-xl shadow-lg shadow-blue-500/30 transition-all active:scale-95"
           >
-            進入系統
+            {submitting ? '登入中…' : '進入系統'}
           </button>
         </form>
       </div>
@@ -190,9 +210,11 @@ const PasswordGate: React.FC<{ onAuthenticated: () => void }> = ({ onAuthenticat
 };
 
 const App: React.FC = () => {
-  const [isAuthenticated, setIsAuthenticated] = useState(() => {
-    return localStorage.getItem(AUTH_STORAGE_KEY) === 'true';
-  });
+  // 登入狀態跟著 Firebase：checking＝還在讀裝置上記住的登入，避免密碼畫面閃一下
+  const [authState, setAuthState] = useState<'checking' | 'in' | 'out'>(() =>
+    isStationUser(auth.currentUser) ? 'in' : 'checking'
+  );
+  useEffect(() => onAuthStateChanged(auth, (user) => setAuthState(isStationUser(user) ? 'in' : 'out')), []);
 
   const configLoaded = useRef(false);
 
@@ -627,8 +649,11 @@ const App: React.FC = () => {
 
 
   // --- 密碼驗證 ---
-  if (!isAuthenticated) {
-    return <PasswordGate onAuthenticated={() => setIsAuthenticated(true)} />;
+  if (authState === 'checking') {
+    return null;
+  }
+  if (authState === 'out') {
+    return <PasswordGate onAuthenticated={() => setAuthState('in')} />;
   }
 
   if (isLoading) {
