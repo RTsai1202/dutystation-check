@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { ref, onValue, set, get, update } from 'firebase/database';
 import { database } from './firebase';
+import { createSyncStore, SyncStore } from './syncStore';
 import {
     TaskItem,
     ShiftSection,
@@ -47,9 +48,8 @@ export function useFirebaseSync(uid: string | null): UseFirebaseSyncResult {
     const [isLoading, setIsLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
 
-    // 記錄最後一次本地寫入的時間，用來忽略寫入後立即觸發的 onValue
-    const lastWriteTime = useRef(0);
-    const WRITE_DEBOUNCE_MS = 2000; // 寫入後 2 秒內的回呼忽略
+    // 讀寫規則在 syncStore.ts；登入的人換了就重建
+    const storeRef = useRef<SyncStore | null>(null);
 
     useEffect(() => {
         let cancelled = false;
@@ -65,12 +65,17 @@ export function useFirebaseSync(uid: string | null): UseFirebaseSyncResult {
         const start = async () => {
 
             const rootRef = ref(database, DB_PATH);
+            const pathRef = (path: string) => ref(database, path ? `${DB_PATH}/${path}` : DB_PATH);
+            const store = createSyncStore({
+                set: (path, value) => { set(pathRef(path), value); },
+                update: (path, values) => { update(pathRef(path), values); },
+            }, (val) => setData(parseFirebaseSnapshot(val)));
+            storeRef.current = store;
 
             // 第一步：用 get() 一次性讀取，確保首次載入可靠
             get(rootRef).then((snapshot) => {
                 if (cancelled) return;
-                const val = snapshot.val();
-                setData(parseFirebaseSnapshot(val));
+                store.load(snapshot.val());
                 setIsLoading(false);
             }).catch((err) => {
                 console.error('Firebase 首次讀取失敗:', err);
@@ -81,13 +86,7 @@ export function useFirebaseSync(uid: string | null): UseFirebaseSyncResult {
 
             // 第二步：設定 onValue 監聽，用於其他裝置的即時同步
             unsub = onValue(rootRef, (snapshot) => {
-                // 如果是剛剛本地寫入觸發的回呼，忽略它
-                const timeSinceWrite = Date.now() - lastWriteTime.current;
-                if (timeSinceWrite < WRITE_DEBOUNCE_MS) {
-                    return;
-                }
-                const val = snapshot.val();
-                setData(parseFirebaseSnapshot(val));
+                store.receive(snapshot.val());
             }, (err) => {
                 console.error('Firebase 監聽錯誤:', err);
             });
@@ -98,61 +97,37 @@ export function useFirebaseSync(uid: string | null): UseFirebaseSyncResult {
         return () => {
             cancelled = true;
             if (unsub) unsub();
+            storeRef.current?.dispose();
+            storeRef.current = null;
         };
     }, [uid]);
 
-    const markWrite = () => {
-        lastWriteTime.current = Date.now();
-    };
-
-    // Firebase 不接受 undefined 值，需要轉成 null
-    const sanitize = (obj: any): any => {
-        if (obj === undefined) return null;
-        if (obj === null || typeof obj !== 'object') return obj;
-        if (Array.isArray(obj)) return obj.map(sanitize);
-        const result: any = {};
-        for (const [key, value] of Object.entries(obj)) {
-            result[key] = sanitize(value);
-        }
-        return result;
-    };
-
     const saveConfig = useCallback((basic: TaskItem[], shifts: ShiftSection[], statuses: StatusConfig[]) => {
-        markWrite();
-        set(ref(database, `${DB_PATH}/config`), sanitize({ basic, shifts, statuses }));
+        storeRef.current?.saveConfig(basic, shifts, statuses);
     }, []);
 
     const saveState = useCallback((checked: Record<string, boolean>, handover: HandoverItem[]) => {
-        markWrite();
-        set(ref(database, `${DB_PATH}/state`), sanitize({ checkedItems: checked, handoverItems: handover }));
+        storeRef.current?.saveState(checked, handover);
     }, []);
 
     const saveWorkRecords = useCallback((records: WorkRecord[]) => {
-        markWrite();
-        update(ref(database, DB_PATH), {
-            workRecords: sanitize(records),
-            workRecordsInitialized: true,
-        });
+        storeRef.current?.saveWorkRecords(records);
     }, []);
 
     const saveWorkRecordGroups = useCallback((groups: WorkRecordGroup[]) => {
-        markWrite();
-        set(ref(database, `${DB_PATH}/workRecordGroups`), sanitize(groups));
+        storeRef.current?.saveWorkRecordGroups(groups);
     }, []);
 
     const saveTrash = useCallback((items: TrashedItem[]) => {
-        markWrite();
-        set(ref(database, `${DB_PATH}/trash`), sanitize(items));
+        storeRef.current?.saveTrash(items);
     }, []);
 
     const saveDutyLogConfig = useCallback((config: DutyLogConfig) => {
-        markWrite();
-        set(ref(database, `${DB_PATH}/dutyLogConfig`), sanitize(config));
+        storeRef.current?.saveDutyLogConfig(config);
     }, []);
 
     const saveRadioInventory = useCallback((items: RadioItem[], log: RadioLogEntry[]) => {
-        markWrite();
-        set(ref(database, `${DB_PATH}/radioInventory`), sanitize({ items, log }));
+        storeRef.current?.saveRadioInventory(items, log);
     }, []);
 
     return {
