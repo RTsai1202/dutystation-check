@@ -202,7 +202,7 @@ const App: React.FC = () => {
   const configLoaded = useRef(false);
 
   // --- Firebase 即時同步 ---
-  const { data: firebaseData, isLoading, error: syncError, saveConfig, saveState, saveWorkRecords, saveWorkRecordGroups, saveTrash, saveDutyLogConfig, saveRadioInventory } = useFirebaseSync(googleUser ? googleUser.uid : null);
+  const { data: firebaseData, isLoading, error: syncError, saveConfig, saveBoard, saveWorkRecords, saveWorkRecordGroups, saveDutyLogConfig, saveRadioInventory } = useFirebaseSync(googleUser ? googleUser.uid : null);
 
   // 不是分隊 Google 帳號：規則拒絕讀取 → 說明後登出
   useEffect(() => {
@@ -282,8 +282,8 @@ const App: React.FC = () => {
 
   useEffect(() => {
     if (!configLoaded.current) return;
-    saveState(checkedItems, handoverItems);
-  }, [checkedItems, handoverItems]);
+    saveBoard(checkedItems, handoverItems, trashedItems);
+  }, [checkedItems, handoverItems, trashedItems]);
 
   useEffect(() => {
     if (!configLoaded.current) return;
@@ -294,11 +294,6 @@ const App: React.FC = () => {
     if (!configLoaded.current) return;
     saveWorkRecordGroups(workRecordGroups);
   }, [workRecordGroups]);
-
-  useEffect(() => {
-    if (!configLoaded.current) return;
-    saveTrash(trashedItems);
-  }, [trashedItems]);
 
   useEffect(() => {
     if (!configLoaded.current) return;

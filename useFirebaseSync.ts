@@ -27,10 +27,9 @@ interface UseFirebaseSyncResult {
     isLoading: boolean;
     error: string | null;
     saveConfig: (basic: TaskItem[], shifts: ShiftSection[], statuses: StatusConfig[]) => void;
-    saveState: (checked: Record<string, boolean>, handover: HandoverItem[]) => void;
+    saveBoard: (checked: Record<string, boolean>, handover: HandoverItem[], trash: TrashedItem[]) => void;
     saveWorkRecords: (records: WorkRecord[]) => void;
     saveWorkRecordGroups: (groups: WorkRecordGroup[]) => void;
-    saveTrash: (items: TrashedItem[]) => void;
     saveDutyLogConfig: (config: DutyLogConfig) => void;
     saveRadioInventory: (items: RadioItem[], log: RadioLogEntry[]) => void;
 }
@@ -109,8 +108,8 @@ export function useFirebaseSync(uid: string | null): UseFirebaseSyncResult {
         storeRef.current?.saveConfig(basic, shifts, statuses);
     }, []);
 
-    const saveState = useCallback((checked: Record<string, boolean>, handover: HandoverItem[]) => {
-        storeRef.current?.saveState(checked, handover);
+    const saveBoard = useCallback((checked: Record<string, boolean>, handover: HandoverItem[], trash: TrashedItem[]) => {
+        storeRef.current?.saveBoard(checked, handover, trash);
     }, []);
 
     const saveWorkRecords = useCallback((records: WorkRecord[]) => {
@@ -119,10 +118,6 @@ export function useFirebaseSync(uid: string | null): UseFirebaseSyncResult {
 
     const saveWorkRecordGroups = useCallback((groups: WorkRecordGroup[]) => {
         storeRef.current?.saveWorkRecordGroups(groups);
-    }, []);
-
-    const saveTrash = useCallback((items: TrashedItem[]) => {
-        storeRef.current?.saveTrash(items);
     }, []);
 
     const saveDutyLogConfig = useCallback((config: DutyLogConfig) => {
@@ -138,10 +133,9 @@ export function useFirebaseSync(uid: string | null): UseFirebaseSyncResult {
         isLoading,
         error,
         saveConfig,
-        saveState,
+        saveBoard,
         saveWorkRecords,
         saveWorkRecordGroups,
-        saveTrash,
         saveDutyLogConfig,
         saveRadioInventory,
     };

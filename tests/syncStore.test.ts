@@ -9,6 +9,8 @@ const seed = () => ({
   workRecordsInitialized: true,
 });
 
+const TRASH = seed().trash;
+
 const withClock = (fn: () => void) => () => {
   mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_000_000 });
   try { fn(); } finally { mock.timers.reset(); }
@@ -17,7 +19,7 @@ const withClock = (fn: () => void) => () => {
 test('剛寫入的 2 秒內別台改了資料，2 秒後看得到', withClock(() => {
   const server = createServer(seed());
   const device = server.connect();
-  device.store.saveState({ a: true, b: true }, seed().state.handoverItems);
+  device.store.saveBoard({ a: true, b: true }, seed().state.handoverItems, TRASH);
   mock.timers.tick(500);
   server.remote('workRecords', [{ id: 'r2', title: '別台新增', content: '內容' }]);
   mock.timers.tick(2000);
@@ -29,7 +31,7 @@ test('只有自己寫入時，不會把畫面資料重套一次（不閃動、�
   const device = server.connect();
   // 連續打字
   for (const label of ['交', '交接', '交接事']) {
-    device.store.saveState({ a: true }, [{ id: 'h1', label, statusId: 's' }]);
+    device.store.saveBoard({ a: true }, [{ id: 'h1', label, statusId: 's' }], TRASH);
     mock.timers.tick(300);
   }
   mock.timers.tick(10_000);
@@ -39,10 +41,10 @@ test('只有自己寫入時，不會把畫面資料重套一次（不閃動、�
 test('2 秒內收到別台資料後自己又打字，等停手才套用，且含自己最後打的字', withClock(() => {
   const server = createServer(seed());
   const device = server.connect();
-  device.store.saveState({ a: true }, [{ id: 'h1', label: '甲', statusId: 's' }]);
+  device.store.saveBoard({ a: true }, [{ id: 'h1', label: '甲', statusId: 's' }], TRASH);
   server.remote('trash', []);
   mock.timers.tick(1500);
-  device.store.saveState({ a: true }, [{ id: 'h1', label: '甲乙', statusId: 's' }]);
+  device.store.saveBoard({ a: true }, [{ id: 'h1', label: '甲乙', statusId: 's' }], TRASH);
   mock.timers.tick(1500);
   assert.equal(device.received.length, 1, '最後一次寫入不到 2 秒，不套用');
   mock.timers.tick(600);
@@ -55,9 +57,8 @@ test('收到別台更新後，把同樣內容交回來存，不寫入資料庫',
   const device = server.connect();
   server.remote('state/checkedItems/c', true);
   const data = device.view();
-  device.store.saveState(data.state.checkedItems, data.state.handoverItems);
+  device.store.saveBoard(data.state.checkedItems, data.state.handoverItems, data.trash);
   device.store.saveWorkRecords(data.workRecords);
-  device.store.saveTrash(data.trash);
   device.store.saveWorkRecordGroups([]);
   assert.deepEqual(device.writes, []);
 }));
@@ -65,7 +66,7 @@ test('收到別台更新後，把同樣內容交回來存，不寫入資料庫',
 test('內容真的不同（例如清掉過期垃圾）仍會寫入', withClock(() => {
   const server = createServer(seed());
   const device = server.connect();
-  device.store.saveTrash([]);
+  device.store.saveBoard(seed().state.checkedItems, seed().state.handoverItems, []);
   assert.equal(server.read().trash, undefined);
 }));
 
@@ -77,7 +78,7 @@ test('空資料庫也會送出首次讀取結果', withClock(() => {
 test('切換帳號或離開後，不再套用排隊中的資料', withClock(() => {
   const server = createServer(seed());
   const device = server.connect();
-  device.store.saveState({ a: true, b: true }, []);
+  device.store.saveBoard({ a: true, b: true }, [], TRASH);
   server.remote('trash', []);
   device.store.dispose();
   mock.timers.tick(5000);
@@ -96,14 +97,14 @@ const stale = (initial: any, act: (a: any, b: any, server: ReturnType<typeof cre
 const items = () => seed().state.handoverItems;
 
 test('兩台勾不同項目，兩個都留著', stale(seed(), (a, b, server) => {
-  a.store.saveState({ a: true, b: true }, items());
-  b.store.saveState({ a: true, c: true }, items());
+  a.store.saveBoard({ a: true, b: true }, items(), TRASH);
+  b.store.saveBoard({ a: true, c: true }, items(), TRASH);
   assert.deepEqual(server.read().state.checkedItems, { a: true, b: true, c: true });
 }));
 
 test('一台改交接、另一台勾選，互不蓋掉', stale(seed(), (a, b, server) => {
-  a.store.saveState({ a: true }, [{ id: 'h1', label: '改過', statusId: 's' }]);
-  b.store.saveState({ a: true, c: true }, items());
+  a.store.saveBoard({ a: true }, [{ id: 'h1', label: '改過', statusId: 's' }], TRASH);
+  b.store.saveBoard({ a: true, c: true }, items(), TRASH);
   assert.equal(server.read().state.handoverItems[0].label, '改過');
   mock.timers.tick(3000);
   assert.equal(b.view().state.handoverItems[0].label, '改過');
@@ -135,8 +136,30 @@ test('項目設定沒有變就不寫，舊資料留在設定裡的其他欄位�
 test('清空勾選會刪掉鍵，結果和整包寫回相同', () => {
   const server = createServer(seed());
   const a = server.connect();
-  a.store.saveState({ b: false }, []);
+  a.store.saveBoard({ b: false }, [], TRASH);
   assert.deepEqual(server.read().state, { checkedItems: { b: false } });
-  a.store.saveState({}, []);
+  a.store.saveBoard({}, [], TRASH);
   assert.equal(server.read().state, undefined);
 });
+
+// 一台完成交接（移到垃圾桶）、另一台同時從垃圾桶還原：不管誰先寫到，兩筆都還在其中一邊
+const both = { state: { handoverItems: [{ id: 'h1' }] }, trash: [{ id: 'x' }] };
+const finish = (d: any) => d.store.saveBoard({}, [], [{ id: 'h1' }, { id: 'x' }]);
+const restore = (d: any) => d.store.saveBoard({}, [{ id: 'x' }, { id: 'h1' }], []);
+
+for (const [label, first, second] of [['先完成後還原', finish, restore], ['先還原後完成', restore, finish]] as const) {
+  test(`${label}：交接不會兩邊都不見`, stale(both, (a, b, server) => {
+    first(a);
+    second(b);
+    const { state, trash } = server.read();
+    const ids = [...(state?.handoverItems ?? []), ...(trash ?? [])].map((i: any) => i.id).sort();
+    assert.deepEqual(ids, ['h1', 'x']);
+  }));
+}
+
+test('完成交接只送出一次寫入，不會停在只寫了一半', withClock(() => {
+  const device = createServer(both).connect();
+  finish(device);
+  assert.deepEqual(device.writes.map(([kind, path, values]) => [kind, path, Object.keys(values as object).sort()]),
+    [['update', '', ['state/handoverItems', 'trash']]]);
+}));

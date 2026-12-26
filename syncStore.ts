@@ -86,22 +86,23 @@ export function createSyncStore(db: SyncDb, onData: (val: any) => void) {
         write(clean);
     };
     // 只寫有變的子項，別台改的其他子項才不會被蓋掉。perKey 指定的子項再細分到每個鍵
-    const saveChildren = (key: string, value: Record<string, unknown>, perKey?: string) => {
+    const childChanges = (key: string, value: Record<string, unknown>, perKey?: string) => {
         const prev: any = base[key];
-        save(key, value, clean => {
-            const changes: Record<string, unknown> = {};
-            const diff = (path: string, before: unknown, after: unknown) => {
-                if (!sameStored(before, after)) changes[path] = after ?? null;
-            };
-            Object.keys(clean).forEach(child => {
-                if (child !== perKey) return diff(child, prev?.[child], clean[child]);
-                Object.keys({ ...prev?.[child], ...clean[child] }).forEach(k =>
-                    diff(`${child}/${k}`, prev?.[child]?.[k], clean[child]?.[k]));
-            });
-            db.update(key, changes);
-        });
+        const changes: Record<string, unknown> = {};
+        const diff = (path: string, before: unknown, after: unknown) => {
+            if (!sameStored(before, after)) changes[`${key}/${path}`] = after ?? null;
+        };
+        save(key, value, clean => Object.keys(clean).forEach(child => {
+            if (child !== perKey) return diff(child, prev?.[child], clean[child]);
+            Object.keys({ ...prev?.[child], ...clean[child] }).forEach(k =>
+                diff(`${child}/${k}`, prev?.[child]?.[k], clean[child]?.[k]));
+        }));
+        return changes;
     };
     const saveNode = (key: string, value: unknown) => save(key, value, clean => db.set(key, clean));
+    const writeChanges = (changes: Record<string, unknown>) => {
+        if (Object.keys(changes).length) db.update('', changes);
+    };
 
     return {
         // get() 的首次讀取結果
@@ -121,8 +122,11 @@ export function createSyncStore(db: SyncDb, onData: (val: any) => void) {
             if (Object.entries(next).every(([key, value]) => sameStored(value, held?.[key]))) return;
             saveNode('config', next);
         },
-        saveState(checked: Record<string, boolean>, handover: unknown) {
-            saveChildren('state', { checkedItems: checked, handoverItems: handover }, 'checkedItems');
+        // 交接和垃圾桶一次寫入。分兩次的話，兩台同時完成和還原，資料可能兩邊都不見
+        saveBoard(checked: Record<string, boolean>, handover: unknown, trash: unknown) {
+            const changes = childChanges('state', { checkedItems: checked, handoverItems: handover }, 'checkedItems');
+            save('trash', trash, clean => { changes.trash = clean; });
+            writeChanges(changes);
         },
         saveWorkRecords(records: unknown) {
             const clean = sanitize(records);
@@ -134,9 +138,6 @@ export function createSyncStore(db: SyncDb, onData: (val: any) => void) {
         },
         saveWorkRecordGroups(groups: unknown) {
             saveNode('workRecordGroups', groups);
-        },
-        saveTrash(items: unknown) {
-            saveNode('trash', items);
         },
         saveDutyLogConfig(config: unknown) {
             saveNode('dutyLogConfig', config);
