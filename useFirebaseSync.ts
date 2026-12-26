@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { ref, onValue, set, get, update } from 'firebase/database';
 import { database } from './firebase';
-import { deriveWorkRecordsInitialized } from './workRecordInitialization';
 import {
     TaskItem,
     ShiftSection,
@@ -14,25 +13,12 @@ import {
     RadioItem,
     RadioLogEntry,
 } from './types';
-import { normalizeRadioItems, normalizeRadioLog } from './radioInventory';
+import { FirebaseData, parseFirebaseSnapshot } from './firebaseSnapshot';
+
+export type { FirebaseData };
 
 // 資料庫路徑定義
 const DB_PATH = 'dutystation';
-
-export interface FirebaseData {
-    basicTasks: TaskItem[];
-    shiftSections: ShiftSection[];
-    statusConfigs: StatusConfig[];
-    checkedItems: Record<string, boolean>;
-    handoverItems: HandoverItem[];
-    workRecords: WorkRecord[];
-    workRecordGroups: WorkRecordGroup[];
-    workRecordsInitialized: boolean;
-    trashedItems: TrashedItem[];
-    dutyLogConfig?: Partial<DutyLogConfig>;
-    radioItems: RadioItem[];
-    radioLog: RadioLogEntry[];
-}
 
 interface UseFirebaseSyncResult {
     data: FirebaseData | null;
@@ -45,36 +31,6 @@ interface UseFirebaseSyncResult {
     saveTrash: (items: TrashedItem[]) => void;
     saveDutyLogConfig: (config: DutyLogConfig) => void;
     saveRadioInventory: (items: RadioItem[], log: RadioLogEntry[]) => void;
-}
-
-const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
-
-function parseFirebaseSnapshot(val: any): FirebaseData {
-    const now = Date.now();
-    const rawTrash: TrashedItem[] = val?.trash || [];
-    const workRecords: WorkRecord[] = Array.isArray(val?.workRecords) ? val.workRecords : [];
-    const workRecordGroups: WorkRecordGroup[] = Array.isArray(val?.workRecordGroups) ? val.workRecordGroups : [];
-
-    return {
-        basicTasks: val?.config?.basic || [],
-        shiftSections: val?.config?.shifts || [],
-        statusConfigs: val?.config?.statuses || [],
-        checkedItems: val?.state?.checkedItems || {},
-        handoverItems: val?.state?.handoverItems || [],
-        workRecords,
-        workRecordGroups,
-        workRecordsInitialized: deriveWorkRecordsInitialized(
-            val?.workRecordsInitialized === true,
-            workRecords,
-            workRecordGroups,
-        ),
-        dutyLogConfig: val?.dutyLogConfig || val?.config?.dutyLog,
-        radioItems: normalizeRadioItems(val?.radioInventory?.items),
-        radioLog: normalizeRadioLog(val?.radioInventory?.log, now),
-        trashedItems: Array.isArray(rawTrash)
-            ? rawTrash.filter(item => item && (now - item.trashedAt) < THIRTY_DAYS_MS)
-            : [],
-    };
 }
 
 // 讀取被規則拒絕（登入的不是分隊 Google 帳號）時的錯誤代碼，App 會顯示說明並登出。
