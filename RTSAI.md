@@ -43,7 +43,7 @@ Firebase RTDB path: `dutystation/` with sub-paths:
 - `workRecords/` and `workRecordGroups/` — work record templates
 - `trash/` — soft-deleted handover items (auto-purged after 30 days)
 
-The `useFirebaseSync` hook writes via `set()` and marks a timestamp to debounce the resulting `onValue` callback, preventing UI flicker from self-updates.
+Read/write rules live in `syncStore.ts` (tested with a fake database in `tests/`): skip writes that equal what the app already holds, write only changed children of `config/` and `state/` with `update()`, and hold incoming snapshots until 2 seconds after the last local write, then apply the latest one if it differs. Arrays (handover items, work records, trash, radio inventory) are still written whole.
 
 ## Deployment
 
