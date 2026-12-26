@@ -122,6 +122,18 @@ export function createSyncStore(db: SyncDb, onData: (val: any) => void) {
             if (Object.entries(next).every(([key, value]) => sameStored(value, held?.[key]))) return;
             saveNode('config', next);
         },
+        // 清空要直接寫入：別台剛勾、這台還沒收到的，比對不出差異。不給 ids 表示全部清空
+        clearChecks(ids?: string[]) {
+            if (ids && !ids.length) return;
+            const state: any = base.state;
+            const left = ids ? { ...state?.checkedItems } : {};
+            ids?.forEach(id => delete left[id]);
+            base.state = { ...state, checkedItems: left };
+            lastWriteTime = Date.now();
+            db.update('', ids
+                ? Object.fromEntries(ids.map(id => [`state/checkedItems/${id}`, null]))
+                : { 'state/checkedItems': null });
+        },
         // 交接和垃圾桶一次寫入。分兩次的話，兩台同時完成和還原，資料可能兩邊都不見
         saveBoard(checked: Record<string, boolean>, handover: unknown, trash: unknown) {
             const changes = childChanges('state', { checkedItems: checked, handoverItems: handover }, 'checkedItems');

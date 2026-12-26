@@ -142,6 +142,22 @@ test('清空勾選會刪掉鍵，結果和整包寫回相同', () => {
   assert.equal(server.read().state, undefined);
 });
 
+test('全部清空時，別台剛勾、這台還沒收到的也一起清掉', stale(seed(), (a, b, server) => {
+  a.store.saveBoard({ a: true, late: true }, items(), TRASH);
+  b.store.clearChecks();
+  b.store.saveBoard({}, items(), TRASH);
+  assert.equal(server.read().state.checkedItems, undefined);
+  mock.timers.tick(3000);
+  assert.equal(b.received.length, 1, '之後不會又冒出別台那個勾');
+  assert.equal(a.view().state.checkedItems, undefined);
+}));
+
+test('只清這個時段時，別台剛勾的其他項目還在', stale(seed(), (a, b, server) => {
+  a.store.saveBoard({ a: true, late: true }, items(), TRASH);
+  b.store.saveBoard({ kept: true }, items(), TRASH);
+  assert.deepEqual(server.read().state.checkedItems, { late: true, kept: true });
+}));
+
 // 一台完成交接（移到垃圾桶）、另一台同時從垃圾桶還原：不管誰先寫到，兩筆都還在其中一邊
 const both = { state: { handoverItems: [{ id: 'h1' }] }, trash: [{ id: 'x' }] };
 const finish = (d: any) => d.store.saveBoard({}, [], [{ id: 'h1' }, { id: 'x' }]);
@@ -162,4 +178,20 @@ test('完成交接只送出一次寫入，不會停在只寫了一半', withCloc
   finish(device);
   assert.deepEqual(device.writes.map(([kind, path, values]) => [kind, path, Object.keys(values as object).sort()]),
     [['update', '', ['state/handoverItems', 'trash']]]);
+}));
+
+test('全部清空時，這台一個勾都還沒看到，別台剛勾的也要清掉', stale({ state: { handoverItems: [{ id: 'h1' }] } }, (a, b, server) => {
+  a.store.saveBoard({ late: true }, [{ id: 'h1' }], undefined);
+  b.store.clearChecks();
+  b.store.saveBoard({}, [{ id: 'h1' }], undefined);
+  assert.deepEqual(server.read().state, { handoverItems: [{ id: 'h1' }] });
+  mock.timers.tick(3000);
+  assert.equal(a.view().state.checkedItems, undefined);
+}));
+
+test('清空一個時段時，別台剛勾的同時段項目也清掉，其他時段留著', stale(seed(), (a, b, server) => {
+  a.store.saveBoard({ a: true, late: true, other: true }, items(), TRASH);
+  b.store.clearChecks(['a', 'late']);
+  b.store.saveBoard({}, items(), TRASH);
+  assert.deepEqual(server.read().state.checkedItems, { other: true });
 }));

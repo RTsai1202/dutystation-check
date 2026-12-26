@@ -28,6 +28,7 @@ interface UseFirebaseSyncResult {
     error: string | null;
     saveConfig: (basic: TaskItem[], shifts: ShiftSection[], statuses: StatusConfig[]) => void;
     saveBoard: (checked: Record<string, boolean>, handover: HandoverItem[], trash: TrashedItem[]) => void;
+    clearChecks: (ids?: string[]) => void;
     saveWorkRecords: (records: WorkRecord[]) => void;
     saveWorkRecordGroups: (groups: WorkRecordGroup[]) => void;
     saveDutyLogConfig: (config: DutyLogConfig) => void;
@@ -112,6 +113,10 @@ export function useFirebaseSync(uid: string | null): UseFirebaseSyncResult {
         storeRef.current?.saveBoard(checked, handover, trash);
     }, []);
 
+    const clearChecks = useCallback((ids?: string[]) => {
+        storeRef.current?.clearChecks(ids);
+    }, []);
+
     const saveWorkRecords = useCallback((records: WorkRecord[]) => {
         storeRef.current?.saveWorkRecords(records);
     }, []);
@@ -134,6 +139,7 @@ export function useFirebaseSync(uid: string | null): UseFirebaseSyncResult {
         error,
         saveConfig,
         saveBoard,
+        clearChecks,
         saveWorkRecords,
         saveWorkRecordGroups,
         saveDutyLogConfig,

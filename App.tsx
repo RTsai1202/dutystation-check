@@ -202,7 +202,7 @@ const App: React.FC = () => {
   const configLoaded = useRef(false);
 
   // --- Firebase 即時同步 ---
-  const { data: firebaseData, isLoading, error: syncError, saveConfig, saveBoard, saveWorkRecords, saveWorkRecordGroups, saveDutyLogConfig, saveRadioInventory } = useFirebaseSync(googleUser ? googleUser.uid : null);
+  const { data: firebaseData, isLoading, error: syncError, saveConfig, saveBoard, clearChecks, saveWorkRecords, saveWorkRecordGroups, saveDutyLogConfig, saveRadioInventory } = useFirebaseSync(googleUser ? googleUser.uid : null);
 
   // 不是分隊 Google 帳號：規則拒絕讀取 → 說明後登出
   useEffect(() => {
@@ -337,27 +337,21 @@ const App: React.FC = () => {
   };
 
   const clearShiftChecks = () => {
+    const ids = [
+      ...basicTasks.map(t => getNamespacedId(selectedShiftId, t.id)),
+      ...(activeShiftData?.tasks.map(t => t.id) ?? []),
+    ];
+    clearChecks(ids);
     setCheckedItems(prev => {
       const next = { ...prev };
-      // Clear basic tasks for this shift
-      basicTasks.forEach(t => { delete next[getNamespacedId(selectedShiftId, t.id)]; });
-      // Clear shift-specific tasks
-      if (activeShiftData) {
-        activeShiftData.tasks.forEach(t => { delete next[t.id]; });
-      }
+      ids.forEach(id => { delete next[id]; });
       return next;
     });
   };
 
   const clearAllShiftChecks = () => {
-    setCheckedItems(prev => {
-      const next = { ...prev };
-      shiftSections.forEach(section => {
-        basicTasks.forEach(t => { delete next[getNamespacedId(section.id, t.id)]; });
-        section.tasks.forEach(t => { delete next[t.id]; });
-      });
-      return next;
-    });
+    clearChecks();
+    setCheckedItems({});
   };
 
   const activeShiftData = visibleShiftSections.find(s => s.id === selectedShiftId);
