@@ -27,7 +27,6 @@ No test framework is configured. No linter is configured.
 - **`firebase.ts`** — Firebase app initialization. The API key here is a public frontend key (by design).
 - **`constants.ts`** — Static task definitions for each shift period (08-12, 12-18, 18-22, 22-06). Tasks can be conditionally shown by day-of-week (`showOnDays`) or month (`showInMonths`).
 - **`types.ts`** — All TypeScript interfaces: `TaskItem`, `ShiftSection`, `HandoverItem`, `StatusConfig`, `WorkRecord`, `TrashedItem`, etc.
-- **`services/geminiService.ts`** — Gemini AI integration for generating duty reports from checked items. Requires `GEMINI_API_KEY` in `.env.local`.
 
 ### Components (`components/`)
 
@@ -45,15 +44,6 @@ Firebase RTDB path: `dutystation/` with sub-paths:
 - `trash/` — soft-deleted handover items (auto-purged after 30 days)
 
 The `useFirebaseSync` hook writes via `set()` and marks a timestamp to debounce the resulting `onValue` callback, preventing UI flicker from self-updates.
-
-### Environment Variables
-
-`.env.local` must contain:
-```
-GEMINI_API_KEY=your_key_here
-```
-
-Vite injects this as `process.env.API_KEY` and `process.env.GEMINI_API_KEY` (see `vite.config.ts` define block).
 
 ## Deployment
 
