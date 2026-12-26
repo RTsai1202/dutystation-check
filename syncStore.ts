@@ -85,6 +85,22 @@ export function createSyncStore(db: SyncDb, onData: (val: any) => void) {
         lastWriteTime = Date.now();
         write(clean);
     };
+    // 只寫有變的子項，別台改的其他子項才不會被蓋掉。perKey 指定的子項再細分到每個鍵
+    const saveChildren = (key: string, value: Record<string, unknown>, perKey?: string) => {
+        const prev: any = base[key];
+        save(key, value, clean => {
+            const changes: Record<string, unknown> = {};
+            const diff = (path: string, before: unknown, after: unknown) => {
+                if (!sameStored(before, after)) changes[path] = after ?? null;
+            };
+            Object.keys(clean).forEach(child => {
+                if (child !== perKey) return diff(child, prev?.[child], clean[child]);
+                Object.keys({ ...prev?.[child], ...clean[child] }).forEach(k =>
+                    diff(`${child}/${k}`, prev?.[child]?.[k], clean[child]?.[k]));
+            });
+            db.update(key, changes);
+        });
+    };
     const saveNode = (key: string, value: unknown) => save(key, value, clean => db.set(key, clean));
 
     return {
@@ -98,11 +114,15 @@ export function createSyncStore(db: SyncDb, onData: (val: any) => void) {
             flush();
         },
         dispose: clearTimer,
+        // 整份寫。只寫有變的那一邊時，別台剛好把項目搬到另一邊，那個項目會不見或變成兩份
         saveConfig(basic: unknown, shifts: unknown, statuses: unknown) {
-            saveNode('config', { basic, shifts, statuses });
+            const next = { basic, shifts, statuses };
+            const held: any = base.config;
+            if (Object.entries(next).every(([key, value]) => sameStored(value, held?.[key]))) return;
+            saveNode('config', next);
         },
-        saveState(checked: unknown, handover: unknown) {
-            saveNode('state', { checkedItems: checked, handoverItems: handover });
+        saveState(checked: Record<string, boolean>, handover: unknown) {
+            saveChildren('state', { checkedItems: checked, handoverItems: handover }, 'checkedItems');
         },
         saveWorkRecords(records: unknown) {
             const clean = sanitize(records);

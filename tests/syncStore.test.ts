@@ -83,3 +83,60 @@ test('切換帳號或離開後，不再套用排隊中的資料', withClock(() =
   mock.timers.tick(5000);
   assert.equal(device.received.length, 1);
 }));
+
+// 兩台裝置各改不同的東西，後寫的那台還沒套用前一台的改動
+const stale = (initial: any, act: (a: any, b: any, server: ReturnType<typeof createServer>) => void) => withClock(() => {
+  const server = createServer(initial);
+  const a = server.connect();
+  const b = server.connect();
+  // b 剛寫過東西，2 秒內不會套用 a 的改動
+  b.store.saveWorkRecordGroups([{ id: 'g', title: '群組' }]);
+  act(a, b, server);
+});
+const items = () => seed().state.handoverItems;
+
+test('兩台勾不同項目，兩個都留著', stale(seed(), (a, b, server) => {
+  a.store.saveState({ a: true, b: true }, items());
+  b.store.saveState({ a: true, c: true }, items());
+  assert.deepEqual(server.read().state.checkedItems, { a: true, b: true, c: true });
+}));
+
+test('一台改交接、另一台勾選，互不蓋掉', stale(seed(), (a, b, server) => {
+  a.store.saveState({ a: true }, [{ id: 'h1', label: '改過', statusId: 's' }]);
+  b.store.saveState({ a: true, c: true }, items());
+  assert.equal(server.read().state.handoverItems[0].label, '改過');
+  mock.timers.tick(3000);
+  assert.equal(b.view().state.handoverItems[0].label, '改過');
+  assert.equal(b.view().state.checkedItems.c, true);
+}));
+
+// 別台把「乙」從基本事項搬到時段，這台還沒看到就改了其中一邊
+const config = { basic: [{ id: '甲' }, { id: '乙' }], shifts: [{ id: 's', tasks: [{ id: '丙' }] }], statuses: [{ id: 'p' }] };
+for (const [side, basic, shifts] of [
+  ['基本事項', [{ id: '甲', label: '改名' }, { id: '乙' }], config.shifts],
+  ['時段項目', config.basic, [{ id: 's', tasks: [{ id: '丙', label: '改名' }] }]],
+] as const) {
+  test(`別台搬動項目時這台改${side}：項目不會不見，也不會變兩份`, stale({ config }, (a, b, server) => {
+    a.store.saveConfig([{ id: '甲' }], [{ id: 's', tasks: [{ id: '丙' }, { id: '乙' }] }], config.statuses);
+    b.store.saveConfig(basic, shifts, config.statuses);
+    const saved = server.read().config;
+    const ids = [...saved.basic, ...saved.shifts[0].tasks].map((t: any) => t.id).sort();
+    assert.deepEqual(ids, ['丙', '乙', '甲']);
+  }));
+}
+
+test('項目設定沒有變就不寫，舊資料留在設定裡的其他欄位也不會被刪', () => {
+  const server = createServer({ config: { ...config, dutyLog: { title: '舊' } } });
+  const device = server.connect();
+  device.store.saveConfig(config.basic, config.shifts, config.statuses);
+  assert.deepEqual(device.writes, []);
+});
+
+test('清空勾選會刪掉鍵，結果和整包寫回相同', () => {
+  const server = createServer(seed());
+  const a = server.connect();
+  a.store.saveState({ b: false }, []);
+  assert.deepEqual(server.read().state, { checkedItems: { b: false } });
+  a.store.saveState({}, []);
+  assert.equal(server.read().state, undefined);
+});
