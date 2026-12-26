@@ -26,6 +26,7 @@ interface UseFirebaseSyncResult {
     data: FirebaseData | null;
     isLoading: boolean;
     error: string | null;
+    writeFailed: boolean;
     saveConfig: (basic: TaskItem[], shifts: ShiftSection[], statuses: StatusConfig[]) => void;
     saveBoard: (checked: Record<string, boolean>, handover: HandoverItem[], trash: TrashedItem[]) => void;
     clearChecks: (ids?: string[]) => void;
@@ -48,6 +49,7 @@ export function useFirebaseSync(uid: string | null): UseFirebaseSyncResult {
     const [data, setData] = useState<FirebaseData | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
+    const [writeFailed, setWriteFailed] = useState(false);
 
     // 讀寫規則在 syncStore.ts；登入的人換了就重建
     const storeRef = useRef<SyncStore | null>(null);
@@ -57,6 +59,7 @@ export function useFirebaseSync(uid: string | null): UseFirebaseSyncResult {
         let unsub: (() => void) | null = null;
         setData(null);
         setError(null);
+        setWriteFailed(false);
         setIsLoading(true);
         // 第零步：還沒登入就不讀資料（登入畫面之前不讀任何東西）
         if (!uid) {
@@ -67,9 +70,16 @@ export function useFirebaseSync(uid: string | null): UseFirebaseSyncResult {
 
             const rootRef = ref(database, DB_PATH);
             const pathRef = (path: string) => ref(database, path ? `${DB_PATH}/${path}` : DB_PATH);
+            // 資料庫拒絕寫入時，畫面會退回原本的內容，要讓使用者知道剛才的修改沒有存進去
+            const written = (result: Promise<void>) => {
+                result.then(() => false, (err) => {
+                    console.error('Firebase 寫入失敗:', err);
+                    return true;
+                }).then((failed) => { if (!cancelled) setWriteFailed(failed); });
+            };
             const store = createSyncStore({
-                set: (path, value) => { set(pathRef(path), value); },
-                update: (path, values) => { update(pathRef(path), values); },
+                set: (path, value) => written(set(pathRef(path), value)),
+                update: (path, values) => written(update(pathRef(path), values)),
             },
             // 立刻套用到畫面：中間若插進一次打字，會被這份較舊的資料蓋掉
             (val) => flushSync(() => setData(parseFirebaseSnapshot(val))));
@@ -137,6 +147,7 @@ export function useFirebaseSync(uid: string | null): UseFirebaseSyncResult {
         data,
         isLoading,
         error,
+        writeFailed,
         saveConfig,
         saveBoard,
         clearChecks,
