@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
+import { flushSync } from 'react-dom';
 import { ref, onValue, set, get, update } from 'firebase/database';
 import { database } from './firebase';
 import { createSyncStore, SyncStore } from './syncStore';
@@ -69,7 +70,9 @@ export function useFirebaseSync(uid: string | null): UseFirebaseSyncResult {
             const store = createSyncStore({
                 set: (path, value) => { set(pathRef(path), value); },
                 update: (path, values) => { update(pathRef(path), values); },
-            }, (val) => setData(parseFirebaseSnapshot(val)));
+            },
+            // 立刻套用到畫面：中間若插進一次打字，會被這份較舊的資料蓋掉
+            (val) => flushSync(() => setData(parseFirebaseSnapshot(val))));
             storeRef.current = store;
 
             // 第一步：用 get() 一次性讀取，確保首次載入可靠
