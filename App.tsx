@@ -1,5 +1,5 @@
 
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
 import ReactDOM from 'react-dom';
 import { BASIC_TASKS as INITIAL_BASIC_TASKS, DEFAULT_DUTY_LOG_CONFIG, SHIFT_SECTIONS as INITIAL_SHIFT_SECTIONS } from './constants';
 import { resolveInitialWorkRecordState } from './workRecordInitialization';
@@ -202,7 +202,7 @@ const App: React.FC = () => {
   const configLoaded = useRef(false);
 
   // --- Firebase 即時同步 ---
-  const { data: firebaseData, isLoading, error: syncError, saveConfig, saveState, saveWorkRecords, saveWorkRecordGroups, saveTrash, saveDutyLogConfig, saveRadioInventory } = useFirebaseSync(googleUser ? googleUser.uid : null);
+  const { data: firebaseData, isLoading, error: syncError, writeFailed, saveConfig, saveBoard, clearChecks, saveWorkRecords, saveWorkRecordGroups, saveDutyLogConfig, saveRadioInventory } = useFirebaseSync(googleUser ? googleUser.uid : null);
 
   // 不是分隊 Google 帳號：規則拒絕讀取 → 說明後登出
   useEffect(() => {
@@ -239,7 +239,8 @@ const App: React.FC = () => {
   const [showHiddenTasksModal, setShowHiddenTasksModal] = useState(false);
 
   // --- 從 Firebase 載入資料 ---
-  useEffect(() => {
+  // 要和收到資料同一時間換掉畫面。用 useEffect 會晚一點，中間打的字會拿舊清單蓋掉別台剛改的
+  useLayoutEffect(() => {
     if (!firebaseData) return;
     const rawBasicTasks = firebaseData.basicTasks?.length > 0 ? firebaseData.basicTasks : INITIAL_BASIC_TASKS;
     setBasicTasks(sanitizeBasicTasks(rawBasicTasks));
@@ -282,8 +283,8 @@ const App: React.FC = () => {
 
   useEffect(() => {
     if (!configLoaded.current) return;
-    saveState(checkedItems, handoverItems);
-  }, [checkedItems, handoverItems]);
+    saveBoard(checkedItems, handoverItems, trashedItems);
+  }, [checkedItems, handoverItems, trashedItems]);
 
   useEffect(() => {
     if (!configLoaded.current) return;
@@ -294,11 +295,6 @@ const App: React.FC = () => {
     if (!configLoaded.current) return;
     saveWorkRecordGroups(workRecordGroups);
   }, [workRecordGroups]);
-
-  useEffect(() => {
-    if (!configLoaded.current) return;
-    saveTrash(trashedItems);
-  }, [trashedItems]);
 
   useEffect(() => {
     if (!configLoaded.current) return;
@@ -342,27 +338,21 @@ const App: React.FC = () => {
   };
 
   const clearShiftChecks = () => {
+    const ids = [
+      ...basicTasks.map(t => getNamespacedId(selectedShiftId, t.id)),
+      ...(activeShiftData?.tasks.map(t => t.id) ?? []),
+    ];
+    clearChecks(ids);
     setCheckedItems(prev => {
       const next = { ...prev };
-      // Clear basic tasks for this shift
-      basicTasks.forEach(t => { delete next[getNamespacedId(selectedShiftId, t.id)]; });
-      // Clear shift-specific tasks
-      if (activeShiftData) {
-        activeShiftData.tasks.forEach(t => { delete next[t.id]; });
-      }
+      ids.forEach(id => { delete next[id]; });
       return next;
     });
   };
 
   const clearAllShiftChecks = () => {
-    setCheckedItems(prev => {
-      const next = { ...prev };
-      shiftSections.forEach(section => {
-        basicTasks.forEach(t => { delete next[getNamespacedId(section.id, t.id)]; });
-        section.tasks.forEach(t => { delete next[t.id]; });
-      });
-      return next;
-    });
+    clearChecks();
+    setCheckedItems({});
   };
 
   const activeShiftData = visibleShiftSections.find(s => s.id === selectedShiftId);
@@ -967,6 +957,11 @@ const App: React.FC = () => {
             <div className="h-full w-full max-w-[1800px]">
               <RadioInventoryPanel items={radioItems} log={radioLog} onChange={handleRadioChange} onClose={() => setShowRadioInventory(false)} />
             </div>
+          </div>
+        )}
+        {writeFailed && (
+          <div role="alert" className="fixed top-20 left-1/2 z-[10020] w-max max-w-[92vw] -translate-x-1/2 rounded-xl bg-red-700 px-5 py-2.5 text-sm font-bold text-white shadow-xl">
+            剛才的修改沒有存進去，畫面會退回原本的內容。請再做一次。
           </div>
         )}
         {dutyLogCopyMessage && (

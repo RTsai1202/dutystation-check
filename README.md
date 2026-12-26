@@ -70,7 +70,6 @@ dutystation-check/
 ├── .github/workflows/    # GitHub Actions 部署設定
 │   └── deploy.yml
 ├── components/           # React 元件
-├── services/             # API 服務
 ├── public/               # 靜態資源
 ├── App.tsx               # 主應用程式
 ├── firebase.ts           # Firebase 初始化

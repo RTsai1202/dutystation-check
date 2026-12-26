@@ -48,7 +48,7 @@ export const RichTextEditor: React.FC<Props> = ({ value, onChange, placeholder }
     const current = editor.getHTML();
     const normalizedValue = value === '' ? '<p></p>' : value;
     if (current !== normalizedValue && current !== value) {
-      editor.commands.setContent(value || '', false);
+      editor.commands.setContent(value || '', { emitUpdate: false });
     }
   }, [value, editor]);
 

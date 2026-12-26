@@ -12,9 +12,10 @@ A digital duty-station checklist app for a Taiwanese fire station (車籠埔分�
 npm run dev      # Start dev server at http://localhost:3000
 npm run build    # Production build to dist/
 npm run preview  # Preview production build
+npm test         # Unit tests (fake database, no network)
 ```
 
-No test framework is configured. No linter is configured.
+Tests run with `npm test` (`node:test` via `tsx`); `npm run test:live-templates` reads the live database, so it is not part of `npm test`. No linter is configured.
 
 ## Architecture
 
@@ -23,11 +24,10 @@ No test framework is configured. No linter is configured.
 ### Key Files
 
 - **`App.tsx`** (~1200 lines) — The main monolithic component containing nearly all app logic: password gate, checklist rendering, handover items management, work records, drag-and-drop, schedule editing, and trash/restore functionality.
-- **`useFirebaseSync.ts`** — Custom hook for real-time Firebase RTDB sync. Uses `get()` for initial load + `onValue` listener for cross-device sync. Includes a 2-second debounce to ignore self-triggered updates.
+- **`useFirebaseSync.ts`** — Custom hook for real-time Firebase RTDB sync. Uses `get()` for initial load + `onValue` listener for cross-device sync, and reports rejected writes. Read/write rules are in `syncStore.ts`.
 - **`firebase.ts`** — Firebase app initialization. The API key here is a public frontend key (by design).
 - **`constants.ts`** — Static task definitions for each shift period (08-12, 12-18, 18-22, 22-06). Tasks can be conditionally shown by day-of-week (`showOnDays`) or month (`showInMonths`).
 - **`types.ts`** — All TypeScript interfaces: `TaskItem`, `ShiftSection`, `HandoverItem`, `StatusConfig`, `WorkRecord`, `TrashedItem`, etc.
-- **`services/geminiService.ts`** — Gemini AI integration for generating duty reports from checked items. Requires `GEMINI_API_KEY` in `.env.local`.
 
 ### Components (`components/`)
 
@@ -44,16 +44,16 @@ Firebase RTDB path: `dutystation/` with sub-paths:
 - `workRecords/` and `workRecordGroups/` — work record templates
 - `trash/` — soft-deleted handover items (auto-purged after 30 days)
 
-The `useFirebaseSync` hook writes via `set()` and marks a timestamp to debounce the resulting `onValue` callback, preventing UI flicker from self-updates.
+Read/write rules live in `syncStore.ts` (tested with a fake database in `tests/`):
 
-### Environment Variables
+- Skip writes that equal what the app already holds.
+- Write only the changed children of `state/` (checked items per key) with `update()`. `config/` is written whole when it changed, so an item moved between groups on another device is never lost or duplicated.
+- Handover items and trash go in one `update()`, so completing and restoring on two devices cannot drop both entries.
+- Clear buttons write the deletion directly (`clearChecks`), including checks this device has not received yet.
+- Incoming snapshots wait until 2 seconds after the last local write, then the latest one is applied if it differs. `App.tsx` applies it in `useLayoutEffect` so typing never starts from a stale list.
+- A rejected write shows a message; the database listener restores the previous content.
 
-`.env.local` must contain:
-```
-GEMINI_API_KEY=your_key_here
-```
-
-Vite injects this as `process.env.API_KEY` and `process.env.GEMINI_API_KEY` (see `vite.config.ts` define block).
+Task settings and arrays (handover items, work records, trash, radio inventory) are still written whole: the later write wins when two devices edit the same list before receiving each other's change.
 
 ## Deployment
 
